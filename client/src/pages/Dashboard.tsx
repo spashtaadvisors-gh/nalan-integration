@@ -1,0 +1,30 @@
+import { useAuth } from "@/hooks/use-auth";
+import { useProfile } from "@/hooks/use-profiles";
+import { Redirect } from "wouter";
+import { RoleSelection } from "@/components/RoleSelection";
+import { DriverDashboard } from "./DriverDashboard";
+import { CustomerDashboard } from "./CustomerDashboard";
+import { Loader2 } from "lucide-react";
+
+export default function Dashboard() {
+  const { user, isLoading: authLoading } = useAuth();
+  const { data: profile, isLoading: profileLoading } = useProfile();
+
+  if (authLoading || profileLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <Loader2 className="w-8 h-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Redirect to="/" />;
+  }
+
+  if (!profile) {
+    return <RoleSelection />;
+  }
+
+  return profile.role === "driver" ? <DriverDashboard /> : <CustomerDashboard />;
+}
