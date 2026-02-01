@@ -4,6 +4,8 @@ import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
 import { z } from "zod";
+import { db } from "./db";
+import { profiles } from "@shared/schema";
 
 export async function registerRoutes(
   httpServer: Server,
@@ -73,8 +75,15 @@ export async function registerRoutes(
       const status = req.query.status as string;
       if (status === 'pending') {
          deliveries = await storage.getAvailableDeliveries();
+      } else if (status === 'assigned' || status === 'picked_up') {
+         // Show specific active statuses for driver
+         const allDriverDeliveries = await storage.getUserDeliveries(userId, 'driver');
+         deliveries = allDriverDeliveries.filter(d => d.status === status);
       } else {
-         deliveries = await storage.getUserDeliveries(userId, 'driver');
+         // Default to all relevant deliveries for driver (assigned/picked_up/pending)
+         const assigned = await storage.getUserDeliveries(userId, 'driver');
+         const pending = await storage.getAvailableDeliveries();
+         deliveries = [...assigned, ...pending];
       }
     }
     
