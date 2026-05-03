@@ -49,9 +49,19 @@ export function AdminDashboard() {
   const [userSearch, setUserSearch] = useState<string>("");
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
-  const hangingDeliveries = (deliveries ?? []).filter(d => d.status === "assigned" || d.status === "picked_up");
+  const deliveryRows = deliveries ?? [];
+  const userRows = users ?? [];
 
-  const filteredDeliveries = (deliveries ?? []).filter(d => {
+  const hangingDeliveries = deliveryRows.filter(d => d.status === "assigned" || d.status === "picked_up");
+  const totalDeliveries = deliveryRows.length;
+  const pendingDeliveries = deliveryRows.filter(d => d.status === "pending").length;
+  const assignedDeliveries = deliveryRows.filter(d => d.status === "assigned").length;
+  const pickedUpDeliveries = deliveryRows.filter(d => d.status === "picked_up").length;
+  const deliveredDeliveries = deliveryRows.filter(d => d.status === "delivered").length;
+  const totalDrivers = userRows.filter(u => u.role === "driver").length;
+  const totalCustomers = userRows.filter(u => u.role === "customer").length;
+
+  const filteredDeliveries = deliveryRows.filter(d => {
     if (statusFilter !== "all" && d.status !== statusFilter) return false;
     if (deliverySearch.trim()) {
       const q = deliverySearch.toLowerCase();
@@ -66,7 +76,7 @@ export function AdminDashboard() {
     return true;
   });
 
-  const filteredUsers = (users ?? []).filter(u => {
+  const filteredUsers = userRows.filter(u => {
     if (!userSearch.trim()) return true;
     const q = userSearch.toLowerCase();
     const name = [u.firstName, u.lastName].filter(Boolean).join(" ").toLowerCase();
@@ -118,22 +128,22 @@ export function AdminDashboard() {
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
-                <StatCard icon={Package} label="Total Deliveries" value={stats?.totalDeliveries ?? 0} />
-                <StatCard icon={Clock} label="Pending" value={stats?.pending ?? 0} />
-                <StatCard icon={Truck} label="In Progress" value={(stats?.assigned ?? 0) + (stats?.pickedUp ?? 0)} />
-                <StatCard icon={CheckCircle2} label="Delivered" value={stats?.delivered ?? 0} />
+                <StatCard icon={Package} label="Total Deliveries" value={totalDeliveries || stats?.totalDeliveries || 0} />
+                <StatCard icon={Clock} label="Pending" value={pendingDeliveries || stats?.pending || 0} />
+                <StatCard icon={Truck} label="In Progress" value={(assignedDeliveries + pickedUpDeliveries) || ((stats?.assigned ?? 0) + (stats?.pickedUp ?? 0))} />
+                <StatCard icon={CheckCircle2} label="Delivered" value={deliveredDeliveries || stats?.delivered || 0} />
               </div>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                <StatCard icon={Users} label="Total Users" value={stats?.totalUsers ?? 0} />
-                <StatCard icon={Truck} label="Drivers" value={stats?.totalDrivers ?? 0} />
-                <StatCard icon={AlertTriangle} label="Hanging Deliveries" value={stats?.hangingDeliveries ?? 0} className={(stats?.hangingDeliveries ?? 0) > 0 ? "border-yellow-300 bg-yellow-50" : ""} />
+                <StatCard icon={Users} label="Total Users" value={userRows.length || stats?.totalUsers || 0} />
+                <StatCard icon={Truck} label="Drivers" value={totalDrivers || stats?.totalDrivers || 0} />
+                <StatCard icon={AlertTriangle} label="Hanging Deliveries" value={hangingDeliveries.length || stats?.hangingDeliveries || 0} className={(hangingDeliveries.length || stats?.hangingDeliveries || 0) > 0 ? "border-yellow-300 bg-yellow-50" : ""} />
               </div>
             </>
           )}
         </section>
 
         {/* Hanging deliveries banner */}
-        {(stats?.hangingDeliveries ?? 0) > 0 && (
+        {(hangingDeliveries.length || stats?.hangingDeliveries || 0) > 0 && (
           <div className="flex items-center justify-between bg-yellow-50 border border-yellow-200 rounded-xl px-5 py-3">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-yellow-600" />
@@ -150,8 +160,8 @@ export function AdminDashboard() {
         {/* Main tabs */}
         <Tabs defaultValue="deliveries">
           <TabsList className="bg-background border border-border/50 p-1 rounded-xl">
-            <TabsTrigger value="deliveries"><Package className="w-3.5 h-3.5 mr-1.5" /> Deliveries ({filteredDeliveries.length}{deliveries && filteredDeliveries.length !== deliveries.length ? `/${deliveries.length}` : ""})</TabsTrigger>
-            <TabsTrigger value="users"><Users className="w-3.5 h-3.5 mr-1.5" /> Users ({filteredUsers.length}{users && filteredUsers.length !== users.length ? `/${users.length}` : ""})</TabsTrigger>
+            <TabsTrigger value="deliveries"><Package className="w-3.5 h-3.5 mr-1.5" /> Deliveries ({filteredDeliveries.length}{deliveryRows.length && filteredDeliveries.length !== deliveryRows.length ? `/${deliveryRows.length}` : ""})</TabsTrigger>
+            <TabsTrigger value="users"><Users className="w-3.5 h-3.5 mr-1.5" /> Users ({filteredUsers.length}{userRows.length && filteredUsers.length !== userRows.length ? `/${userRows.length}` : ""})</TabsTrigger>
             <TabsTrigger value="transactions"><Receipt className="w-3.5 h-3.5 mr-1.5" /> Transactions</TabsTrigger>
           </TabsList>
 
@@ -192,7 +202,7 @@ export function AdminDashboard() {
             ) : filteredDeliveries.length === 0 ? (
               <div className="text-center py-12 text-muted-foreground">
                 <Package className="w-10 h-10 mx-auto mb-3 opacity-40" />
-                {deliveries === undefined ? "No delivery data available." : deliveries.length === 0 ? "No deliveries yet." : "No deliveries match your search."}
+                {deliveries === undefined ? "No delivery data available." : deliveryRows.length === 0 ? "No deliveries yet." : "No deliveries match your search."}
               </div>
             ) : (
               <div className="space-y-3">
@@ -234,7 +244,7 @@ export function AdminDashboard() {
             ) : filteredUsers.length === 0 ? (
               <div className="text-center py-12 text-muted-foreground">
                 <Users className="w-10 h-10 mx-auto mb-3 opacity-40" />
-                {users === undefined ? "No user data available." : users.length === 0 ? "No users yet." : "No users match your search."}
+                {users === undefined ? "No user data available." : userRows.length === 0 ? "No users yet." : "No users match your search."}
               </div>
             ) : (
               <div className="space-y-3">
