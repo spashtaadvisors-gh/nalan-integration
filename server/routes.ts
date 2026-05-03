@@ -79,6 +79,32 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
+  // Customer cancel: owner can cancel their own pending+unassigned delivery
+  app.delete("/api/deliveries/:id", requireAuth, async (req: any, res) => {
+    const id = Number(req.params.id);
+    const userId = req.user.claims.sub;
+    const delivery = await storage.getDelivery(id);
+    if (!delivery) return res.status(404).json({ message: "Delivery not found" });
+    if (delivery.customerId !== userId) return res.status(403).json({ message: "Not your delivery" });
+    if (delivery.status !== "pending" || delivery.driverId) return res.status(409).json({ message: "Cannot cancel — a driver has already accepted this delivery" });
+    await storage.deleteDelivery(id);
+    res.status(204).send();
+  });
+
+  // Atomic claim: only succeeds if delivery is still pending+unassigned
+  app.post("/api/deliveries/:id/claim", requireAuth, async (req: any, res) => {
+    const id = Number(req.params.id);
+    const driverId = req.user.claims.sub;
+    const profile = await storage.getProfile(driverId);
+    if (!profile || profile.role !== "driver") return res.status(403).json({ message: "Only drivers can claim deliveries" });
+    const claimed = await storage.claimDelivery(id, driverId);
+    if (!claimed) {
+      const current = await storage.getDelivery(id);
+      return res.status(409).json({ message: "This delivery was already taken by another driver", delivery: current });
+    }
+    res.json(claimed);
+  });
+
   app.post("/api/admin/claim", requireAuth, async (req: any, res) => {
     const exists = await storage.adminExists();
     if (exists) return res.status(403).json({ message: "An admin already exists. Contact your admin to be promoted." });

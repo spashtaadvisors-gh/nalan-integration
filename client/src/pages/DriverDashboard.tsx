@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "@/hooks/use-auth";
-import { useDeliveries, useUpdateDelivery } from "@/hooks/use-deliveries";
+import { useDeliveries, useUpdateDelivery, useClaimDelivery } from "@/hooks/use-deliveries";
 import { useProfile, useUpdateProfile } from "@/hooks/use-profiles";
 import { useWatchLocation } from "@/hooks/use-location";
 import { DeliveryCard } from "@/components/DeliveryCard";
@@ -8,7 +8,7 @@ import { ProfileSheet } from "@/components/ProfileSheet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff, ChevronDown, SlidersHorizontal, X } from "lucide-react";
+import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff, ChevronDown, SlidersHorizontal, X, TrendingUp, DollarSign } from "lucide-react";
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -52,6 +52,7 @@ export function DriverDashboard() {
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   const { data: allDeliveries, refetch, isLoading } = useDeliveries();
+  const { mutate: claimDelivery, isPending: isClaiming } = useClaimDelivery();
   const { mutate: updateStatus, isPending: isUpdating } = useUpdateDelivery();
 
   const isAvailable = profile?.isAvailable ?? false;
@@ -73,6 +74,10 @@ export function DriverDashboard() {
   const filtersActive = hasRadiusFilter || hasWeightFilter;
 
   const myDeliveries = allDeliveries?.filter(d => d.driverId === user?.id) || [];
+  const completedDeliveries = myDeliveries.filter(d => d.status === 'delivered');
+  // 90% payout after 10% platform fee
+  const totalEarningsCents = completedDeliveries.reduce((sum, d) => sum + Math.round(d.price * 0.9), 0);
+  const activeJobCount = myDeliveries.filter(d => d.status !== 'delivered').length;
   const pendingDeliveries = isAvailable ? (allDeliveries?.filter(d => d.status === 'pending') || []) : [];
   const availableDeliveries = pendingDeliveries.filter(d => {
     if (hasRadiusFilter) {
@@ -101,11 +106,14 @@ export function DriverDashboard() {
 
   const handleAction = (id: number, action: string) => {
     if (action === "accept") {
-      updateStatus({ id, status: "assigned", driverId: user?.id }, {
-        onSuccess: () => toast({ title: "Accepted!", description: "Delivery assigned to you." }),
-        onError: () => {
-          toast({ title: "Taken by someone else", description: "Another driver already accepted this delivery.", variant: "destructive" });
-          refetch();
+      claimDelivery(id, {
+        onSuccess: () => toast({ title: "Accepted!", description: "Delivery is now assigned to you." }),
+        onError: (err: any) => {
+          if (err?.status === 409) {
+            toast({ title: "Already taken", description: "Another driver accepted this delivery just now. The list has been refreshed.", variant: "destructive" });
+          } else {
+            toast({ title: "Error", description: "Could not accept the delivery. Please try again.", variant: "destructive" });
+          }
         },
       });
     } else if (action === "pickup") {
@@ -191,12 +199,38 @@ export function DriverDashboard() {
             </div>
           )}
 
-          {(profile?.displayName || profile?.phone) && (
-            <div className="px-4 py-2 bg-background border-b border-border/50 text-xs text-muted-foreground flex items-center gap-3 shrink-0">
-              {profile.displayName && <span className="font-medium text-foreground">{profile.displayName}</span>}
-              {profile.phone && <span>{profile.phone}</span>}
+          {/* Earnings strip */}
+          <div className="px-4 py-2.5 bg-background border-b border-border/50 flex items-center gap-4 shrink-0">
+            <div className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-1 text-green-600">
+                <DollarSign className="w-3.5 h-3.5" />
+                <span className="font-semibold">${(totalEarningsCents / 100).toFixed(2)}</span>
+              </div>
+              <span className="text-muted-foreground">earned</span>
             </div>
-          )}
+            <div className="w-px h-4 bg-border" />
+            <div className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-1 text-blue-600">
+                <TrendingUp className="w-3.5 h-3.5" />
+                <span className="font-semibold">{completedDeliveries.length}</span>
+              </div>
+              <span className="text-muted-foreground">completed</span>
+            </div>
+            {activeJobCount > 0 && (
+              <>
+                <div className="w-px h-4 bg-border" />
+                <div className="text-xs text-muted-foreground">
+                  <span className="font-semibold text-foreground">{activeJobCount}</span> active
+                </div>
+              </>
+            )}
+            {(profile?.displayName || profile?.phone) && (
+              <div className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
+                {profile.displayName && <span className="font-medium text-foreground">{profile.displayName}</span>}
+                {profile.phone && <span>{profile.phone}</span>}
+              </div>
+            )}
+          </div>
 
           {location.address && (
             <div className="px-4 py-2 bg-blue-50 border-b border-blue-100 text-xs text-blue-700 flex items-center gap-1.5 shrink-0">
@@ -328,18 +362,33 @@ export function DriverDashboard() {
                 </div>
               ) : (
                 availableDeliveries.map(d => (
-                  <DeliveryCard key={d.id} delivery={d} role="driver" onAction={(a) => handleAction(d.id, a)} isLoading={isUpdating} />
+                  <DeliveryCard key={d.id} delivery={d} role="driver" onAction={(a) => handleAction(d.id, a)} isLoading={isClaiming || isUpdating} viewerCoords={location.coords} />
                 ))
               )}
             </TabsContent>
 
             <TabsContent value="mine" className="flex-1 overflow-y-auto p-4 space-y-4 mt-0">
-              {myDeliveries.length === 0 ? (
+              {myDeliveries.filter(d => d.status !== 'delivered').length === 0 && completedDeliveries.length === 0 ? (
                 <p className="text-center text-muted-foreground mt-8">You haven't accepted any jobs.</p>
               ) : (
-                myDeliveries.map(d => (
-                  <DeliveryCard key={d.id} delivery={d} role="driver" onAction={(a) => handleAction(d.id, a)} isLoading={isUpdating} />
-                ))
+                <>
+                  {myDeliveries.filter(d => d.status !== 'delivered').length > 0 && (
+                    <div className="space-y-4">
+                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Active</p>
+                      {myDeliveries.filter(d => d.status !== 'delivered').map(d => (
+                        <DeliveryCard key={d.id} delivery={d} role="driver" onAction={(a) => handleAction(d.id, a)} isLoading={isClaiming || isUpdating} viewerCoords={location.coords} />
+                      ))}
+                    </div>
+                  )}
+                  {completedDeliveries.length > 0 && (
+                    <div className="space-y-4 mt-4">
+                      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Completed ({completedDeliveries.length})</p>
+                      {completedDeliveries.map(d => (
+                        <DeliveryCard key={d.id} delivery={d} role="driver" isLoading={false} viewerCoords={location.coords} />
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </TabsContent>
           </Tabs>

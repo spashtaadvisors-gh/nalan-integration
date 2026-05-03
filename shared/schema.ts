@@ -36,6 +36,7 @@ export const deliveries = pgTable("deliveries", {
   description: text("description").notNull(),
   price: integer("price").notNull(), // in cents
   weightKg: doublePrecision("weight_kg"),
+  notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

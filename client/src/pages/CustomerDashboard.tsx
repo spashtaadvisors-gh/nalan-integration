@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useProfile } from "@/hooks/use-profiles";
 import { useDeliveries } from "@/hooks/use-deliveries";
@@ -9,13 +9,52 @@ import { ProfileSheet } from "@/components/ProfileSheet";
 import { Button } from "@/components/ui/button";
 import { LogOut, Package, LocateFixed, Loader2, ChevronDown } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useToast } from "@/hooks/use-toast";
+
+const STATUS_CHANGE_MESSAGES: Record<string, { title: string; description: string }> = {
+  assigned: { title: "Driver on the way!", description: "A driver has accepted your delivery and will pick it up soon." },
+  picked_up: { title: "Package picked up!", description: "Your package is now en route to the dropoff location." },
+  delivered: { title: "Delivered!", description: "Your delivery has been completed. Thanks for using SwiftShift!" },
+};
 
 export function CustomerDashboard() {
   const { user, logout } = useAuth();
+  const { toast } = useToast();
   const { data: profile } = useProfile();
   const { data: deliveries, isLoading } = useDeliveries({ role: "customer" });
   const location = useCurrentLocation();
   const [profileOpen, setProfileOpen] = useState(false);
+
+  // Track delivery statuses to detect changes and fire toasts
+  const prevStatusMapRef = useRef<Record<number, string>>({});
+  const isFirstFetchRef = useRef(true);
+
+  useEffect(() => {
+    if (!deliveries) return;
+    const currentMap: Record<number, string> = {};
+    for (const d of deliveries) currentMap[d.id] = d.status;
+
+    if (isFirstFetchRef.current) {
+      prevStatusMapRef.current = currentMap;
+      isFirstFetchRef.current = false;
+      return;
+    }
+
+    for (const d of deliveries) {
+      const prev = prevStatusMapRef.current[d.id];
+      if (prev && prev !== d.status) {
+        const msg = STATUS_CHANGE_MESSAGES[d.status];
+        if (msg) {
+          toast({
+            title: msg.title,
+            description: `"${d.description}" — ${msg.description}`,
+          });
+        }
+      }
+    }
+
+    prevStatusMapRef.current = currentMap;
+  }, [deliveries]);
 
   const activeDeliveries = deliveries?.filter(d => ['pending', 'assigned', 'picked_up'].includes(d.status)) || [];
   const pastDeliveries = deliveries?.filter(d => d.status === 'delivered') || [];
@@ -44,7 +83,6 @@ export function CustomerDashboard() {
           </h1>
 
           <div className="flex items-center gap-2">
-            {/* Location badge */}
             {location.isLocating ? (
               <span className="hidden sm:flex items-center gap-1.5 text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 px-2 py-1 rounded-full" data-testid="status-locating">
                 <Loader2 className="w-3 h-3 animate-spin" /> Getting location…
@@ -55,7 +93,6 @@ export function CustomerDashboard() {
               </span>
             ) : null}
 
-            {/* Clickable name → profile sheet */}
             <button
               onClick={() => setProfileOpen(true)}
               data-testid="button-open-profile"

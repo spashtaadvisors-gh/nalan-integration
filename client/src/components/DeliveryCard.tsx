@@ -1,10 +1,25 @@
+import { useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "./StatusBadge";
-import { MapPin, Package, Truck, Navigation } from "lucide-react";
+import { MapPin, Package, Truck, Navigation, X, Loader2, MessageSquare } from "lucide-react";
 import { format } from "date-fns";
 import { MapContainer, TileLayer, Marker, Popup } from "react-leaflet";
 import L from "leaflet";
+import { useCancelDelivery } from "@/hooks/use-deliveries";
+import { useToast } from "@/hooks/use-toast";
+import { haversineKm } from "@/lib/geo";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 const pickupIcon = new L.Icon({
   iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/markers/marker-icon-2x-green.png',
@@ -29,6 +44,7 @@ interface DeliveryCardProps {
   role: "customer" | "driver";
   onAction?: (action: string) => void;
   isLoading?: boolean;
+  viewerCoords?: [number, number] | null;
 }
 
 function TrackingMap({ delivery }: { delivery: any }) {
@@ -81,14 +97,45 @@ function TrackingMap({ delivery }: { delivery: any }) {
   );
 }
 
-export function DeliveryCard({ delivery, role, onAction, isLoading }: DeliveryCardProps) {
+export function DeliveryCard({ delivery, role, onAction, isLoading, viewerCoords }: DeliveryCardProps) {
   const isDriver = role === "driver";
-  const isActiveForCustomer = role === "customer" && ['assigned', 'picked_up'].includes(delivery.status);
+  const isCustomer = role === "customer";
+  const isActiveForCustomer = isCustomer && ['assigned', 'picked_up'].includes(delivery.status);
+  const canCustomerCancel = isCustomer && delivery.status === 'pending' && !delivery.driverId;
+
+  // Distance from viewer (driver) to pickup
+  const distToPickup = viewerCoords
+    ? haversineKm(viewerCoords[0], viewerCoords[1], delivery.pickupLat, delivery.pickupLng)
+    : null;
+  const distToDropoff = viewerCoords && delivery.status !== 'pending'
+    ? haversineKm(viewerCoords[0], viewerCoords[1], delivery.dropoffLat, delivery.dropoffLng)
+    : null;
+  const { toast } = useToast();
+  const { mutate: cancelDelivery, isPending: isCancelling } = useCancelDelivery();
+  const [cancelOpen, setCancelOpen] = useState(false);
+
   const requesterLabel = delivery.customerName
     ? `${delivery.customerName}${delivery.customerLogin ? ` (${delivery.customerLogin})` : ""}`
     : delivery.customerLogin
       ? `(${delivery.customerLogin})`
       : null;
+
+  const handleCancel = () => {
+    cancelDelivery(delivery.id, {
+      onSuccess: () => {
+        setCancelOpen(false);
+        toast({ title: "Delivery cancelled", description: "Your request has been removed." });
+      },
+      onError: (err: any) => {
+        setCancelOpen(false);
+        if (err?.status === 409) {
+          toast({ title: "Can't cancel", description: "A driver already accepted this delivery.", variant: "destructive" });
+        } else {
+          toast({ title: "Error", description: "Failed to cancel delivery.", variant: "destructive" });
+        }
+      },
+    });
+  };
 
   return (
     <Card
@@ -113,6 +160,16 @@ export function DeliveryCard({ delivery, role, onAction, isLoading }: DeliveryCa
               ${(delivery.price / 100).toFixed(2)}
             </span>
             <StatusBadge status={delivery.status} />
+            {isDriver && distToPickup != null && delivery.status === 'pending' && (
+              <span className="text-[10px] font-medium text-blue-600 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-full flex items-center gap-0.5">
+                <Navigation className="w-2.5 h-2.5" />{distToPickup.toFixed(1)} km
+              </span>
+            )}
+            {isDriver && distToDropoff != null && delivery.status === 'picked_up' && (
+              <span className="text-[10px] font-medium text-purple-600 bg-purple-50 border border-purple-200 px-1.5 py-0.5 rounded-full flex items-center gap-0.5">
+                <MapPin className="w-2.5 h-2.5" />{distToDropoff.toFixed(1)} km to drop
+              </span>
+            )}
           </div>
         </div>
 
@@ -129,6 +186,22 @@ export function DeliveryCard({ delivery, role, onAction, isLoading }: DeliveryCa
           </div>
         </div>
 
+        {((delivery as any).weightKg != null || (delivery as any).notes) && (
+          <div className="flex flex-wrap gap-3 mb-3">
+            {(delivery as any).weightKg != null && (
+              <p className="text-xs text-muted-foreground">
+                Weight: <span className="font-medium text-foreground">{(delivery as any).weightKg} kg</span>
+              </p>
+            )}
+            {(delivery as any).notes && (
+              <p className="text-xs text-muted-foreground flex items-start gap-1">
+                <MessageSquare className="w-3 h-3 mt-0.5 shrink-0 text-blue-400" />
+                <span className="italic">{(delivery as any).notes}</span>
+              </p>
+            )}
+          </div>
+        )}
+
         {requesterLabel && (
           <div className="mb-3 text-xs text-muted-foreground">
             Ordered by <span className="font-medium text-foreground">{requesterLabel}</span>
@@ -142,6 +215,45 @@ export function DeliveryCard({ delivery, role, onAction, isLoading }: DeliveryCa
               {delivery.driverCurrentLat != null ? "Live Driver Location" : "Route Map"}
             </p>
             <TrackingMap delivery={delivery} />
+          </div>
+        )}
+
+        {canCustomerCancel && (
+          <div className="mt-4 pt-4 border-t border-border/50">
+            <AlertDialog open={cancelOpen} onOpenChange={setCancelOpen}>
+              <AlertDialogTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-destructive border-destructive/30 hover:bg-destructive/5 hover:border-destructive/50"
+                  disabled={isCancelling}
+                  data-testid={`button-cancel-${delivery.id}`}
+                >
+                  {isCancelling
+                    ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-2" />
+                    : <X className="w-3.5 h-3.5 mr-2" />}
+                  Cancel Request
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Cancel this delivery?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    This will remove your delivery request. Once a driver accepts it, cancellation is no longer possible.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Keep it</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={handleCancel}
+                    className="bg-destructive hover:bg-destructive/90"
+                    data-testid={`button-confirm-cancel-${delivery.id}`}
+                  >
+                    Yes, cancel
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </div>
         )}
 

@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, buildUrl, type InsertDelivery } from "@shared/routes";
 
-const POLL_INTERVAL = 15_000; // 15 seconds
+const POLL_INTERVAL = 5_000; // 5 seconds — tighter for concurrency visibility
 
 export function useDeliveries(filters?: { role?: 'customer' | 'driver', status?: 'pending' | 'assigned' | 'picked_up' | 'delivered' }) {
   return useQuery({
@@ -54,10 +54,62 @@ export function useCreateDelivery() {
   });
 }
 
+export function useClaimDelivery() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: number) => {
+      const res = await fetch(`/api/deliveries/${id}/claim`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+      });
+      if (res.status === 409) {
+        const body = await res.json();
+        const err: any = new Error(body.message ?? "Delivery already taken");
+        err.status = 409;
+        err.delivery = body.delivery;
+        throw err;
+      }
+      if (!res.ok) throw new Error("Failed to claim delivery");
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [api.deliveries.list.path] });
+      queryClient.invalidateQueries({ queryKey: [api.deliveries.get.path] });
+    },
+    onError: () => {
+      // Immediately refetch so the UI reflects the real state
+      queryClient.invalidateQueries({ queryKey: [api.deliveries.list.path] });
+    },
+  });
+}
+
+export function useCancelDelivery() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: number) => {
+      const res = await fetch(`/api/deliveries/${id}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      if (res.status === 409) {
+        const body = await res.json();
+        const err: any = new Error(body.message ?? "Cannot cancel delivery");
+        err.status = 409;
+        throw err;
+      }
+      if (!res.ok) throw new Error("Failed to cancel delivery");
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: [api.deliveries.list.path] });
+    },
+  });
+}
+
 export function useUpdateDelivery() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ id, ...updates }: { id: number; status?: string; driverId?: string }) => {
+    mutationFn: async ({ id, ...updates }: { id: number; status?: string; driverId?: string | null }) => {
       const url = buildUrl(api.deliveries.update.path, { id });
       const res = await fetch(url, {
         method: "PATCH",

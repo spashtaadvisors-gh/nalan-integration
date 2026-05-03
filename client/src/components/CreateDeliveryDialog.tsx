@@ -8,14 +8,17 @@ import { useCreateDelivery } from "@/hooks/use-deliveries";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Plus, Loader2, Weight } from "lucide-react";
+import { Plus, Loader2, Weight, Zap, MessageSquare } from "lucide-react";
 import { useState, useEffect } from "react";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
+import { haversineKm } from "@/lib/geo";
 
 const formSchema = z.object({
   description: z.string().min(3, "Description must be at least 3 characters"),
   priceDollars: z.number().min(1, "Price must be at least $1").max(10000, "Price cannot exceed $10,000"),
   weightKg: z.number().min(0.1).max(5000).optional(),
+  notes: z.string().max(500, "Notes cannot exceed 500 characters").optional(),
   pickupAddress: z.string().min(3, "Pickup address is required"),
   dropoffAddress: z.string().min(3, "Dropoff address is required"),
   pickupCoordinates: z.tuple([z.number(), z.number()]),
@@ -23,6 +26,12 @@ const formSchema = z.object({
 });
 
 type FormValues = z.infer<typeof formSchema>;
+
+// Price estimate: $3 base + $1.80/km, rounded to nearest dollar
+function estimatePrice(pickupCoords: [number, number], dropoffCoords: [number, number]): number {
+  const distKm = haversineKm(pickupCoords[0], pickupCoords[1], dropoffCoords[0], dropoffCoords[1]);
+  return Math.max(5, Math.round(3 + distKm * 1.8));
+}
 
 interface CreateDeliveryDialogProps {
   initialPickup?: { address: string; coords: [number, number] } | null;
@@ -39,12 +48,31 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
       description: "",
       priceDollars: 25,
       weightKg: undefined,
+      notes: "",
       pickupAddress: "",
       dropoffAddress: "",
       pickupCoordinates: [40.7128, -74.006],
       dropoffCoordinates: [40.7228, -74.016],
     },
   });
+
+  const pickupCoords = form.watch("pickupCoordinates");
+  const dropoffCoords = form.watch("dropoffCoordinates");
+  const pickupAddress = form.watch("pickupAddress");
+  const dropoffAddress = form.watch("dropoffAddress");
+
+  // Auto-estimate price when both addresses are set
+  const hasRoute = pickupAddress.length > 2 && dropoffAddress.length > 2;
+  const estimatedPrice = hasRoute ? estimatePrice(pickupCoords, dropoffCoords) : null;
+  const distKm = hasRoute
+    ? haversineKm(pickupCoords[0], pickupCoords[1], dropoffCoords[0], dropoffCoords[1]).toFixed(1)
+    : null;
+
+  const applyEstimate = () => {
+    if (estimatedPrice != null) {
+      form.setValue("priceDollars", estimatedPrice, { shouldValidate: true });
+    }
+  };
 
   useEffect(() => {
     if (open && initialPickup) {
@@ -59,6 +87,7 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
         description: values.description,
         price: Math.round(values.priceDollars * 100),
         weightKg: values.weightKg ?? null,
+        notes: values.notes || null,
         pickupAddress: values.pickupAddress,
         pickupLat: values.pickupCoordinates[0],
         pickupLng: values.pickupCoordinates[1],
@@ -131,35 +160,70 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
                   data-testid="input-price"
                 />
               </div>
+              {estimatedPrice != null && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    Estimate for {distKm} km:
+                    <span className="font-semibold text-foreground ml-1">${estimatedPrice}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={applyEstimate}
+                    className="flex items-center gap-1 text-xs text-primary font-medium hover:underline"
+                    data-testid="button-apply-estimate"
+                  >
+                    <Zap className="w-3 h-3" /> Use estimate
+                  </button>
+                </div>
+              )}
               {form.formState.errors.priceDollars && (
                 <p className="text-destructive text-xs">{form.formState.errors.priceDollars.message}</p>
               )}
             </div>
           </div>
 
-          {/* Weight field */}
-          <div className="space-y-2">
-            <Label className="flex items-center gap-1.5">
-              <Weight className="w-3.5 h-3.5 text-muted-foreground" />
-              Package Weight
-              <span className="text-muted-foreground font-normal text-xs ml-1">(optional — helps match available drivers)</span>
-            </Label>
-            <div className="relative w-48">
-              <Input
-                type="number"
-                step="0.1"
-                min="0.1"
-                max="5000"
-                placeholder="e.g. 2.5"
-                className="pr-10"
-                {...form.register("weightKg", { valueAsNumber: true })}
-                data-testid="input-weight"
-              />
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">kg</span>
+          {/* Weight + Notes row */}
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label className="flex items-center gap-1.5">
+                <Weight className="w-3.5 h-3.5 text-muted-foreground" />
+                Package Weight
+                <span className="text-muted-foreground font-normal text-xs ml-1">(optional)</span>
+              </Label>
+              <div className="relative">
+                <Input
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  max="5000"
+                  placeholder="e.g. 2.5"
+                  className="pr-10"
+                  {...form.register("weightKg", { valueAsNumber: true })}
+                  data-testid="input-weight"
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">kg</span>
+              </div>
+              {form.formState.errors.weightKg && (
+                <p className="text-destructive text-xs">{form.formState.errors.weightKg.message}</p>
+              )}
             </div>
-            {form.formState.errors.weightKg && (
-              <p className="text-destructive text-xs">{form.formState.errors.weightKg.message}</p>
-            )}
+
+            <div className="space-y-2">
+              <Label className="flex items-center gap-1.5">
+                <MessageSquare className="w-3.5 h-3.5 text-muted-foreground" />
+                Driver Instructions
+                <span className="text-muted-foreground font-normal text-xs ml-1">(optional)</span>
+              </Label>
+              <Textarea
+                placeholder="e.g. Ring doorbell, leave at reception..."
+                className="resize-none h-[72px] text-sm"
+                {...form.register("notes")}
+                data-testid="input-notes"
+              />
+              {form.formState.errors.notes && (
+                <p className="text-destructive text-xs">{form.formState.errors.notes.message}</p>
+              )}
+            </div>
           </div>
 
           {/* Pickup */}
