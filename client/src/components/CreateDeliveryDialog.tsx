@@ -6,20 +6,18 @@ import { MapPicker } from "./MapPicker";
 import { useCreateDelivery } from "@/hooks/use-deliveries";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { insertDeliverySchema } from "@shared/schema";
 import { z } from "zod";
 import { Plus, Loader2, LocateFixed } from "lucide-react";
 import { useState } from "react";
 import { useToast } from "@/hooks/use-toast";
 
-const formSchema = insertDeliverySchema.extend({
+const formSchema = z.object({
+  description: z.string().min(3, "Description must be at least 3 characters"),
+  priceDollars: z.number().min(1, "Price must be at least $1").max(10000, "Price cannot exceed $10,000"),
+  pickupAddress: z.string().min(3, "Pickup address is required"),
+  dropoffAddress: z.string().min(3, "Dropoff address is required"),
   pickupCoordinates: z.tuple([z.number(), z.number()]),
   dropoffCoordinates: z.tuple([z.number(), z.number()]),
-}).omit({
-  pickupLat: true,
-  pickupLng: true,
-  dropoffLat: true,
-  dropoffLng: true
 });
 
 type FormValues = z.infer<typeof formSchema>;
@@ -35,9 +33,9 @@ export function CreateDeliveryDialog() {
     resolver: zodResolver(formSchema),
     defaultValues: {
       description: "",
+      priceDollars: 25,
       pickupAddress: "",
       dropoffAddress: "",
-      price: 2500,
       pickupCoordinates: [40.7128, -74.0060],
       dropoffCoordinates: [40.7228, -74.0160],
     }
@@ -67,13 +65,14 @@ export function CreateDeliveryDialog() {
   const onSubmit = (values: FormValues) => {
     mutate({
       description: values.description,
-      price: values.price,
+      price: Math.round(values.priceDollars * 100),
       pickupAddress: values.pickupAddress,
       pickupLat: values.pickupCoordinates[0],
       pickupLng: values.pickupCoordinates[1],
       dropoffAddress: values.dropoffAddress,
       dropoffLat: values.dropoffCoordinates[0],
       dropoffLng: values.dropoffCoordinates[1],
+      status: 'pending',
     }, {
       onSuccess: () => {
         setOpen(false);
@@ -114,13 +113,21 @@ export function CreateDeliveryDialog() {
               </div>
 
               <div className="space-y-2">
-                <Label>Offer Price (cents)</Label>
-                <Input
-                  type="number"
-                  {...form.register("price", { valueAsNumber: true })}
-                  data-testid="input-price"
-                />
-                <p className="text-xs text-muted-foreground">Total: ${(form.watch("price") / 100).toFixed(2)}</p>
+                <Label>Offer Price</Label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground font-medium">$</span>
+                  <Input
+                    type="number"
+                    step="0.01"
+                    min="1"
+                    className="pl-7"
+                    {...form.register("priceDollars", { valueAsNumber: true })}
+                    data-testid="input-price"
+                  />
+                </div>
+                {form.formState.errors.priceDollars && (
+                  <p className="text-red-500 text-xs">{form.formState.errors.priceDollars.message}</p>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -130,6 +137,9 @@ export function CreateDeliveryDialog() {
                   placeholder="e.g. 123 Main St"
                   data-testid="input-pickup-address"
                 />
+                {form.formState.errors.pickupAddress && (
+                  <p className="text-red-500 text-xs">{form.formState.errors.pickupAddress.message}</p>
+                )}
               </div>
 
               <div className="space-y-2">
@@ -139,6 +149,9 @@ export function CreateDeliveryDialog() {
                   placeholder="e.g. 456 Elm Ave"
                   data-testid="input-dropoff-address"
                 />
+                {form.formState.errors.dropoffAddress && (
+                  <p className="text-red-500 text-xs">{form.formState.errors.dropoffAddress.message}</p>
+                )}
               </div>
             </div>
 
@@ -155,11 +168,7 @@ export function CreateDeliveryDialog() {
                     disabled={locatingPickup}
                     data-testid="button-use-location-pickup"
                   >
-                    {locatingPickup ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <LocateFixed className="w-3 h-3" />
-                    )}
+                    {locatingPickup ? <Loader2 className="w-3 h-3 animate-spin" /> : <LocateFixed className="w-3 h-3" />}
                     Use My Location
                   </Button>
                 </div>
@@ -167,11 +176,7 @@ export function CreateDeliveryDialog() {
                   control={form.control}
                   name="pickupCoordinates"
                   render={({ field }) => (
-                    <MapPicker
-                      label=""
-                      value={field.value}
-                      onChange={field.onChange}
-                    />
+                    <MapPicker label="" value={field.value} onChange={field.onChange} />
                   )}
                 />
               </div>
@@ -188,11 +193,7 @@ export function CreateDeliveryDialog() {
                     disabled={locatingDropoff}
                     data-testid="button-use-location-dropoff"
                   >
-                    {locatingDropoff ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : (
-                      <LocateFixed className="w-3 h-3" />
-                    )}
+                    {locatingDropoff ? <Loader2 className="w-3 h-3 animate-spin" /> : <LocateFixed className="w-3 h-3" />}
                     Use My Location
                   </Button>
                 </div>
@@ -200,11 +201,7 @@ export function CreateDeliveryDialog() {
                   control={form.control}
                   name="dropoffCoordinates"
                   render={({ field }) => (
-                    <MapPicker
-                      label=""
-                      value={field.value}
-                      onChange={field.onChange}
-                    />
+                    <MapPicker label="" value={field.value} onChange={field.onChange} />
                   )}
                 />
               </div>
@@ -212,7 +209,9 @@ export function CreateDeliveryDialog() {
           </div>
 
           <div className="flex justify-end gap-2 pt-4 border-t">
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} data-testid="button-cancel">Cancel</Button>
+            <Button type="button" variant="outline" onClick={() => setOpen(false)} data-testid="button-cancel">
+              Cancel
+            </Button>
             <Button type="submit" disabled={isPending} data-testid="button-submit-delivery">
               {isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
               Post Request

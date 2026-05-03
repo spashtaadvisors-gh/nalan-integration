@@ -1,6 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, buildUrl, type InsertDelivery } from "@shared/routes";
 
+const POLL_INTERVAL = 15_000; // 15 seconds
+
 export function useDeliveries(filters?: { role?: 'customer' | 'driver', status?: 'pending' | 'assigned' | 'picked_up' | 'delivered' }) {
   return useQuery({
     queryKey: [api.deliveries.list.path, filters],
@@ -8,11 +10,13 @@ export function useDeliveries(filters?: { role?: 'customer' | 'driver', status?:
       const url = new URL(api.deliveries.list.path, window.location.origin);
       if (filters?.role) url.searchParams.append("role", filters.role);
       if (filters?.status) url.searchParams.append("status", filters.status);
-      
+
       const res = await fetch(url.toString(), { credentials: "include" });
       if (!res.ok) throw new Error("Failed to fetch deliveries");
       return api.deliveries.list.responses[200].parse(await res.json());
     },
+    refetchInterval: POLL_INTERVAL,
+    refetchIntervalInBackground: false,
   });
 }
 
@@ -26,6 +30,8 @@ export function useDelivery(id: number) {
       return api.deliveries.get.responses[200].parse(await res.json());
     },
     enabled: !!id,
+    refetchInterval: POLL_INTERVAL,
+    refetchIntervalInBackground: false,
   });
 }
 
