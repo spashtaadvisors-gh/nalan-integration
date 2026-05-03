@@ -50,6 +50,15 @@ export type AdminTransactionRow = {
   driverId: string | null;
 };
 
+export type ApiCredential = {
+  id: number;
+  name: string;
+  tokenHash: string;
+  scopes: string[];
+  active: boolean;
+  createdAt: Date | null;
+};
+
 export interface IStorage {
   getProfile(userId: string): Promise<Profile | undefined>;
   createProfile(profile: InsertProfile): Promise<Profile>;
@@ -65,6 +74,9 @@ export interface IStorage {
   getAllDeliveries(): Promise<AdminDeliveryRow[]>;
   getAllUsers(): Promise<AdminUserRow[]>;
   getAllTransactions(): Promise<AdminTransactionRow[]>;
+  createApiCredential(name: string, tokenHash: string, scopes: string[]): Promise<ApiCredential>;
+  getApiCredentialByHash(tokenHash: string): Promise<ApiCredential | undefined>;
+  listApiCredentials(): Promise<ApiCredential[]>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -223,6 +235,29 @@ export class DatabaseStorage implements IStorage {
         driverId: delivery.driverId ?? null,
       };
     });
+  }
+
+  async createApiCredential(name: string, tokenHash: string, scopes: string[]): Promise<ApiCredential> {
+    const [row] = await db.execute(
+      `insert into api_credentials (name, token_hash, scopes, active) values ($1, $2, $3, true) returning id, name, token_hash as "tokenHash", scopes, active, created_at as "createdAt"`,
+      [name, tokenHash, scopes]
+    ) as any;
+    return row;
+  }
+
+  async getApiCredentialByHash(tokenHash: string): Promise<ApiCredential | undefined> {
+    const result = await db.execute(
+      `select id, name, token_hash as "tokenHash", scopes, active, created_at as "createdAt" from api_credentials where token_hash = $1 and active = true limit 1`,
+      [tokenHash]
+    ) as any;
+    return result[0];
+  }
+
+  async listApiCredentials(): Promise<ApiCredential[]> {
+    const result = await db.execute(
+      `select id, name, token_hash as "tokenHash", scopes, active, created_at as "createdAt" from api_credentials order by created_at desc`
+    ) as any;
+    return result;
   }
 }
 

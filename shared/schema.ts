@@ -84,6 +84,8 @@ export const insertProfileSchema = z.object({
 });
 
 export const insertDeliverySchema = z.object({
+  source: z.string().optional(),
+  externalOrderId: z.string().nullable().optional(),
   customerId: z.string(),
   driverId: z.string().nullable().optional(),
   pickupAddress: z.string(),
