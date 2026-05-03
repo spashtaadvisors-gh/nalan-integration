@@ -14,7 +14,9 @@ export type AdminDeliveryRow = Delivery & {
   driverCurrentLat?: number | null;
   driverCurrentLng?: number | null;
   customerName?: string | null;
+  customerLogin?: string | null;
   driverName?: string | null;
+  driverLogin?: string | null;
 };
 
 export type AdminUserRow = {
@@ -39,7 +41,9 @@ export type AdminTransactionRow = {
   deliveryDescription: string | null;
   deliveryStatus: string | null;
   customerName: string | null;
+  customerLogin: string | null;
   driverName: string | null;
+  driverLogin: string | null;
   pickupAddress: string | null;
   dropoffAddress: string | null;
   customerId: string | null;
@@ -138,9 +142,10 @@ export class DatabaseStorage implements IStorage {
     const driverIds = rows.map(r => r.driverId).filter((v): v is string => !!v);
     const allIds = Array.from(new Set([...customerIds, ...driverIds]));
     const allUsers = allIds.length > 0
-      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(inArray(users.id, allIds))
+      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, username: users.username }).from(users).where(inArray(users.id, allIds))
       : [];
     const userMap = Object.fromEntries(allUsers.map(u => [u.id, `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.id]));
+    const loginMap = Object.fromEntries(allUsers.map(u => [u.id, u.username ?? null]));
     const driverProfiles = driverIds.length > 0
       ? await db.select({ userId: profiles.userId, currentLat: profiles.currentLat, currentLng: profiles.currentLng }).from(profiles).where(inArray(profiles.userId, driverIds))
       : [];
@@ -149,7 +154,9 @@ export class DatabaseStorage implements IStorage {
     return rows.map(row => ({
       ...row,
       customerName: userMap[row.customerId] ?? null,
+      customerLogin: loginMap[row.customerId] ?? null,
       driverName: row.driverId ? (userMap[row.driverId] ?? null) : null,
+      driverLogin: row.driverId ? (loginMap[row.driverId] ?? null) : null,
       driverCurrentLat: row.driverId ? (driverPosMap[row.driverId]?.currentLat ?? null) : null,
       driverCurrentLng: row.driverId ? (driverPosMap[row.driverId]?.currentLng ?? null) : null,
     }));
@@ -178,9 +185,10 @@ export class DatabaseStorage implements IStorage {
     const driverIds = rows.map(r => r.driverId).filter((v): v is string => !!v);
     const allIds = Array.from(new Set([...customerIds, ...driverIds]));
     const allUsers = allIds.length > 0
-      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(inArray(users.id, allIds))
+      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, username: users.username }).from(users).where(inArray(users.id, allIds))
       : [];
     const userMap = Object.fromEntries(allUsers.map(u => [u.id, `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.id]));
+    const loginMap = Object.fromEntries(allUsers.map(u => [u.id, u.username ?? null]));
 
     return rows.map((delivery) => {
       const amount = delivery.price;
@@ -198,7 +206,9 @@ export class DatabaseStorage implements IStorage {
         deliveryDescription: delivery.description,
         deliveryStatus: delivery.status,
         customerName: userMap[delivery.customerId] ?? null,
+        customerLogin: loginMap[delivery.customerId] ?? null,
         driverName: delivery.driverId ? (userMap[delivery.driverId] ?? null) : null,
+        driverLogin: delivery.driverId ? (loginMap[delivery.driverId] ?? null) : null,
         pickupAddress: delivery.pickupAddress,
         dropoffAddress: delivery.dropoffAddress,
         customerId: delivery.customerId,

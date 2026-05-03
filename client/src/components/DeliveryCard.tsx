@@ -84,6 +84,11 @@ function TrackingMap({ delivery }: { delivery: any }) {
 export function DeliveryCard({ delivery, role, onAction, isLoading }: DeliveryCardProps) {
   const isDriver = role === "driver";
   const isActiveForCustomer = role === "customer" && ['assigned', 'picked_up'].includes(delivery.status);
+  const requesterLabel = delivery.customerName
+    ? `${delivery.customerName}${delivery.customerLogin ? ` (${delivery.customerLogin})` : ""}`
+    : delivery.customerLogin
+      ? `(${delivery.customerLogin})`
+      : null;
 
   return (
     <Card
@@ -124,7 +129,12 @@ export function DeliveryCard({ delivery, role, onAction, isLoading }: DeliveryCa
           </div>
         </div>
 
-        {/* Live tracking map for active customer deliveries */}
+        {requesterLabel && (
+          <div className="mb-3 text-xs text-muted-foreground">
+            Ordered by <span className="font-medium text-foreground">{requesterLabel}</span>
+          </div>
+        )}
+
         {isActiveForCustomer && (
           <div className="mt-3">
             <p className="text-xs font-medium text-muted-foreground mb-1.5 flex items-center gap-1">
