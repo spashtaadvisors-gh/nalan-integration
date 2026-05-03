@@ -58,14 +58,15 @@ export function AdminDashboard() {
   const breakdownTransactions = breakdown?.transactions ?? [];
 
   const hangingDeliveries = deliveryRows.filter(d => d.status === "assigned" || d.status === "picked_up");
-  const totalDeliveries = deliveryRows.length;
-  const pendingDeliveries = deliveryRows.filter(d => d.status === "pending").length;
-  const assignedDeliveries = deliveryRows.filter(d => d.status === "assigned").length;
-  const pickedUpDeliveries = deliveryRows.filter(d => d.status === "picked_up").length;
-  const deliveredDeliveries = deliveryRows.filter(d => d.status === "delivered").length;
-  const totalDrivers = userRows.filter(u => u.role === "driver").length;
-  const totalCustomers = userRows.filter(u => u.role === "customer").length;
-  const visibleUsers = userRows.length || breakdownUsers.length;
+  const totalDeliveries = stats?.totalDeliveries ?? deliveryRows.length;
+  const pendingDeliveries = stats?.pending ?? deliveryRows.filter(d => d.status === "pending").length;
+  const assignedDeliveries = stats?.assigned ?? deliveryRows.filter(d => d.status === "assigned").length;
+  const pickedUpDeliveries = stats?.pickedUp ?? deliveryRows.filter(d => d.status === "picked_up").length;
+  const deliveredDeliveries = stats?.delivered ?? deliveryRows.filter(d => d.status === "delivered").length;
+  const totalUsers = stats?.totalUsers ?? userRows.length;
+  const totalDrivers = stats?.totalDrivers ?? userRows.filter(u => u.role === "driver").length;
+  const totalCustomers = stats?.totalCustomers ?? userRows.filter(u => u.role === "customer").length;
+  const visibleUsers = totalUsers || breakdownUsers.length;
   const visibleDrivers = totalDrivers || breakdownUsers.filter(u => u.role === "driver").length;
   const visibleCustomers = totalCustomers || breakdownUsers.filter(u => u.role === "customer").length;
 
@@ -136,15 +137,15 @@ export function AdminDashboard() {
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
-                <StatCard icon={Package} label="Total Deliveries" value={totalDeliveries || stats?.totalDeliveries || breakdownDeliveries.length || 0} />
-                <StatCard icon={Clock} label="Pending" value={pendingDeliveries || stats?.pending || breakdownDeliveries.filter(d => d.status === "pending").length || 0} />
-                <StatCard icon={Truck} label="In Progress" value={(assignedDeliveries + pickedUpDeliveries) || ((stats?.assigned ?? 0) + (stats?.pickedUp ?? 0)) || breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length || 0} />
-                <StatCard icon={CheckCircle2} label="Delivered" value={deliveredDeliveries || stats?.delivered || breakdownDeliveries.filter(d => d.status === "delivered").length || 0} />
+                <StatCard icon={Package} label="Total Deliveries" value={totalDeliveries || breakdownDeliveries.length || 0} />
+                <StatCard icon={Clock} label="Pending" value={pendingDeliveries || breakdownDeliveries.filter(d => d.status === "pending").length || 0} />
+                <StatCard icon={Truck} label="In Progress" value={(assignedDeliveries + pickedUpDeliveries) || breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length || 0} />
+                <StatCard icon={CheckCircle2} label="Delivered" value={deliveredDeliveries || breakdownDeliveries.filter(d => d.status === "delivered").length || 0} />
               </div>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                <StatCard icon={Users} label="Total Users" value={visibleUsers || stats?.totalUsers || 0} />
-                <StatCard icon={Truck} label="Drivers" value={visibleDrivers || stats?.totalDrivers || 0} />
-                <StatCard icon={AlertTriangle} label="Hanging Deliveries" value={hangingDeliveries.length || stats?.hangingDeliveries || breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length || 0} className={(hangingDeliveries.length || stats?.hangingDeliveries || 0) > 0 ? "border-yellow-300 bg-yellow-50" : ""} />
+                <StatCard icon={Users} label="Total Users" value={visibleUsers || breakdownUsers.length || 0} />
+                <StatCard icon={Truck} label="Drivers" value={visibleDrivers || breakdownUsers.filter(u => u.role === "driver").length || 0} />
+                <StatCard icon={AlertTriangle} label="Hanging Deliveries" value={stats?.hangingDeliveries ?? hangingDeliveries.length ?? breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length ?? 0} className={(stats?.hangingDeliveries ?? hangingDeliveries.length ?? 0) > 0 ? "border-yellow-300 bg-yellow-50" : ""} />
               </div>
             </>
           )}
