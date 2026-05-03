@@ -1,9 +1,9 @@
 import { db } from "./db";
 import {
   users, profiles, deliveries,
-  type User, type Profile, type Delivery, type InsertProfile, type InsertDelivery
+  type Profile, type Delivery, type InsertProfile, type InsertDelivery
 } from "@shared/schema";
-import { eq, and, inArray, or } from "drizzle-orm";
+import { eq, inArray, desc } from "drizzle-orm";
 
 export type DeliveryWithDriver = Delivery & {
   driverCurrentLat?: number | null;
@@ -27,24 +27,39 @@ export type AdminUserRow = {
   currentLng: number | null;
 };
 
+export type AdminTransactionRow = {
+  id: number;
+  deliveryId: number;
+  amount: number;
+  status: string;
+  paymentMethod: string;
+  platformFee: number;
+  driverPayout: number;
+  createdAt: Date | null;
+  deliveryDescription: string | null;
+  deliveryStatus: string | null;
+  customerName: string | null;
+  driverName: string | null;
+  pickupAddress: string | null;
+  dropoffAddress: string | null;
+  customerId: string | null;
+  driverId: string | null;
+};
+
 export interface IStorage {
-  // Profiles
   getProfile(userId: string): Promise<Profile | undefined>;
   createProfile(profile: InsertProfile): Promise<Profile>;
   updateProfile(userId: string, profile: Partial<InsertProfile>): Promise<Profile>;
   adminExists(): Promise<boolean>;
-
-  // Deliveries
   getDelivery(id: number): Promise<DeliveryWithDriver | undefined>;
   getAvailableDeliveries(): Promise<DeliveryWithDriver[]>;
   getUserDeliveries(userId: string, role: 'customer' | 'driver'): Promise<DeliveryWithDriver[]>;
   createDelivery(delivery: InsertDelivery): Promise<Delivery>;
   updateDelivery(id: number, updates: Partial<Delivery>): Promise<Delivery>;
   deleteDelivery(id: number): Promise<void>;
-
-  // Admin
   getAllDeliveries(): Promise<AdminDeliveryRow[]>;
   getAllUsers(): Promise<AdminUserRow[]>;
+  getAllTransactions(): Promise<AdminTransactionRow[]>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -59,35 +74,22 @@ export class DatabaseStorage implements IStorage {
   }
 
   async updateProfile(userId: string, updates: Partial<InsertProfile>): Promise<Profile> {
-    const [updated] = await db
-      .update(profiles)
-      .set(updates)
-      .where(eq(profiles.userId, userId))
-      .returning();
+    const [updated] = await db.update(profiles).set(updates).where(eq(profiles.userId, userId)).returning();
     return updated;
   }
 
   async adminExists(): Promise<boolean> {
-    const [row] = await db
-      .select({ id: profiles.id })
-      .from(profiles)
-      .where(eq(profiles.role, 'admin'))
-      .limit(1);
+    const [row] = await db.select({ id: profiles.id }).from(profiles).where(eq(profiles.role, 'admin')).limit(1);
     return !!row;
   }
 
   private async joinDeliveriesWithDriver(rows: Delivery[]): Promise<DeliveryWithDriver[]> {
     if (rows.length === 0) return [];
-    const driverIds = [...new Set(rows.map(r => r.driverId).filter(Boolean) as string[])];
-    let driverMap: Record<string, { currentLat: number | null; currentLng: number | null }> = {};
+    const driverIds = rows.map(r => r.driverId).filter((v): v is string => !!v);
+    const driverMap: Record<string, { currentLat: number | null; currentLng: number | null }> = {};
     if (driverIds.length > 0) {
-      const driverProfiles = await db
-        .select({ userId: profiles.userId, currentLat: profiles.currentLat, currentLng: profiles.currentLng })
-        .from(profiles)
-        .where(inArray(profiles.userId, driverIds));
-      for (const p of driverProfiles) {
-        driverMap[p.userId] = { currentLat: p.currentLat, currentLng: p.currentLng };
-      }
+      const driverProfiles = await db.select({ userId: profiles.userId, currentLat: profiles.currentLat, currentLng: profiles.currentLng }).from(profiles).where(inArray(profiles.userId, driverIds));
+      for (const p of driverProfiles) driverMap[p.userId] = { currentLat: p.currentLat, currentLng: p.currentLng };
     }
     return rows.map(row => ({
       ...row,
@@ -116,16 +118,12 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createDelivery(delivery: InsertDelivery): Promise<Delivery> {
-    const [newDelivery] = await db.insert(deliveries).values(delivery).returning();
+    const [newDelivery] = await db.insert(deliveries).values(delivery as any).returning();
     return newDelivery;
   }
 
   async updateDelivery(id: number, updates: Partial<Delivery>): Promise<Delivery> {
-    const [updated] = await db
-      .update(deliveries)
-      .set(updates)
-      .where(eq(deliveries.id, id))
-      .returning();
+    const [updated] = await db.update(deliveries).set(updates).where(eq(deliveries.id, id)).returning();
     return updated;
   }
 
@@ -134,31 +132,20 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getAllDeliveries(): Promise<AdminDeliveryRow[]> {
-    const rows = await db.select().from(deliveries);
+    const rows = await db.select().from(deliveries).orderBy(desc(deliveries.createdAt));
     if (rows.length === 0) return [];
-
-    // Collect all user IDs (customers + drivers)
-    const customerIds = [...new Set(rows.map(r => r.customerId))];
-    const driverIds = [...new Set(rows.map(r => r.driverId).filter(Boolean) as string[])];
-    const allIds = [...new Set([...customerIds, ...driverIds])];
-
-    // Fetch user names
+    const customerIds = rows.map(r => r.customerId);
+    const driverIds = rows.map(r => r.driverId).filter((v): v is string => !!v);
+    const allIds = Array.from(new Set([...customerIds, ...driverIds]));
     const allUsers = allIds.length > 0
-      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName })
-          .from(users)
-          .where(inArray(users.id, allIds))
+      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(inArray(users.id, allIds))
       : [];
     const userMap = Object.fromEntries(allUsers.map(u => [u.id, `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.id]));
-
-    // Fetch driver positions
     const driverProfiles = driverIds.length > 0
-      ? await db.select({ userId: profiles.userId, currentLat: profiles.currentLat, currentLng: profiles.currentLng })
-          .from(profiles)
-          .where(inArray(profiles.userId, driverIds))
+      ? await db.select({ userId: profiles.userId, currentLat: profiles.currentLat, currentLng: profiles.currentLng }).from(profiles).where(inArray(profiles.userId, driverIds))
       : [];
     const driverPosMap: Record<string, { currentLat: number | null; currentLng: number | null }> = {};
     for (const p of driverProfiles) driverPosMap[p.userId] = p;
-
     return rows.map(row => ({
       ...row,
       customerName: userMap[row.customerId] ?? null,
@@ -183,6 +170,41 @@ export class DatabaseStorage implements IStorage {
       currentLat: profileMap[u.id]?.currentLat ?? null,
       currentLng: profileMap[u.id]?.currentLng ?? null,
     }));
+  }
+
+  async getAllTransactions(): Promise<AdminTransactionRow[]> {
+    const rows = await db.select().from(deliveries).orderBy(desc(deliveries.createdAt));
+    const customerIds = rows.map(r => r.customerId);
+    const driverIds = rows.map(r => r.driverId).filter((v): v is string => !!v);
+    const allIds = Array.from(new Set([...customerIds, ...driverIds]));
+    const allUsers = allIds.length > 0
+      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(inArray(users.id, allIds))
+      : [];
+    const userMap = Object.fromEntries(allUsers.map(u => [u.id, `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.id]));
+
+    return rows.map((delivery) => {
+      const amount = delivery.price;
+      const platformFee = Math.round(amount * 0.1);
+      const driverPayout = amount - platformFee;
+      return {
+        id: delivery.id,
+        deliveryId: delivery.id,
+        amount,
+        status: delivery.status,
+        paymentMethod: 'app_balance',
+        platformFee,
+        driverPayout,
+        createdAt: delivery.createdAt ?? null,
+        deliveryDescription: delivery.description,
+        deliveryStatus: delivery.status,
+        customerName: userMap[delivery.customerId] ?? null,
+        driverName: delivery.driverId ? (userMap[delivery.driverId] ?? null) : null,
+        pickupAddress: delivery.pickupAddress,
+        dropoffAddress: delivery.dropoffAddress,
+        customerId: delivery.customerId,
+        driverId: delivery.driverId ?? null,
+      };
+    });
   }
 }
 

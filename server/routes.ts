@@ -4,52 +4,36 @@ import { storage } from "./storage";
 import { api } from "@shared/routes";
 import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
 import { z } from "zod";
-import { db } from "./db";
-import { profiles } from "@shared/schema";
-import { eq } from "drizzle-orm";
 
-// Middleware: authenticated
 function requireAuth(req: any, res: any, next: any) {
   if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
   next();
 }
 
-// Middleware: admin only
 async function requireAdmin(req: any, res: any, next: any) {
   if (!req.isAuthenticated()) return res.status(401).json({ message: "Unauthorized" });
-  const userId = req.user.claims.sub;
-  const profile = await storage.getProfile(userId);
+  const profile = await storage.getProfile(req.user.claims.sub);
   if (!profile || profile.role !== "admin") return res.status(403).json({ message: "Forbidden" });
   next();
 }
 
-export async function registerRoutes(
-  httpServer: Server,
-  app: Express
-): Promise<Server> {
+export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
   await setupAuth(app);
   registerAuthRoutes(app);
 
-  // ── Profile Routes ──────────────────────────────────────────────────────────
-
   app.get(api.profiles.get.path, requireAuth, async (req: any, res) => {
-    const userId = req.user.claims.sub;
-    const profile = await storage.getProfile(userId);
+    const profile = await storage.getProfile(req.user.claims.sub);
     if (!profile) return res.status(404).json({ message: "Profile not found" });
     res.json(profile);
   });
 
   app.put(api.profiles.update.path, requireAuth, async (req: any, res) => {
-    const userId = req.user.claims.sub;
     try {
       const input = api.profiles.update.input.parse(req.body);
+      const userId = req.user.claims.sub;
       let profile = await storage.getProfile(userId);
-      if (profile) {
-        profile = await storage.updateProfile(userId, input);
-      } else {
-        if (!input.role) return res.status(400).json({ message: "Role is required for new profile" });
-        profile = await storage.createProfile({ userId, role: input.role, currentLat: input.currentLat, currentLng: input.currentLng });
-      }
+      if (profile) profile = await storage.updateProfile(userId, input);
+      else profile = await storage.createProfile({ userId, role: input.role ?? "customer", currentLat: input.currentLat, currentLng: input.currentLng, isAvailable: input.isAvailable ?? false, displayName: input.displayName, phone: input.phone, defaultAddress: input.defaultAddress, defaultAddressLat: input.defaultAddressLat, defaultAddressLng: input.defaultAddressLng });
       res.json(profile);
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -57,30 +41,14 @@ export async function registerRoutes(
     }
   });
 
-  // ── Delivery Routes ─────────────────────────────────────────────────────────
-
   app.get(api.deliveries.list.path, requireAuth, async (req: any, res) => {
-    const userId = req.user.claims.sub;
-    const profile = await storage.getProfile(userId);
+    const profile = await storage.getProfile(req.user.claims.sub);
     if (!profile) return res.status(403).json({ message: "Profile setup required" });
-
-    let deliveries;
-    if (profile.role === "customer" || profile.role === "admin") {
-      deliveries = await storage.getUserDeliveries(userId, "customer");
-    } else {
-      const status = req.query.status as string;
-      if (status === "pending") {
-        deliveries = await storage.getAvailableDeliveries();
-      } else if (status === "assigned" || status === "picked_up") {
-        const all = await storage.getUserDeliveries(userId, "driver");
-        deliveries = all.filter(d => d.status === status);
-      } else {
-        const assigned = await storage.getUserDeliveries(userId, "driver");
-        const pending = await storage.getAvailableDeliveries();
-        deliveries = [...assigned, ...pending];
-      }
-    }
-    res.json(deliveries);
+    if (profile.role === "customer" || profile.role === "admin") return res.json(await storage.getUserDeliveries(req.user.claims.sub, "customer"));
+    const status = req.query.status as string;
+    if (status === "pending") return res.json(await storage.getAvailableDeliveries());
+    if (status === "assigned" || status === "picked_up") return res.json((await storage.getUserDeliveries(req.user.claims.sub, "driver")).filter(d => d.status === status));
+    res.json([...(await storage.getUserDeliveries(req.user.claims.sub, "driver")), ...(await storage.getAvailableDeliveries())]);
   });
 
   app.get(api.deliveries.get.path, requireAuth, async (req, res) => {
@@ -90,10 +58,9 @@ export async function registerRoutes(
   });
 
   app.post(api.deliveries.create.path, requireAuth, async (req: any, res) => {
-    const userId = req.user.claims.sub;
     try {
       const input = api.deliveries.create.input.parse(req.body);
-      const delivery = await storage.createDelivery({ ...input, customerId: userId, status: "pending" });
+      const delivery = await storage.createDelivery({ ...input, customerId: req.user.claims.sub, status: "pending" } as any);
       res.status(201).json(delivery);
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -112,25 +79,15 @@ export async function registerRoutes(
     }
   });
 
-  // ── Admin Routes ────────────────────────────────────────────────────────────
-
-  // Bootstrap: claim admin if none exists yet
   app.post("/api/admin/claim", requireAuth, async (req: any, res) => {
-    const userId = req.user.claims.sub;
     const exists = await storage.adminExists();
-    if (exists) {
-      return res.status(403).json({ message: "An admin already exists. Contact your admin to be promoted." });
-    }
-    let profile = await storage.getProfile(userId);
-    if (profile) {
-      profile = await storage.updateProfile(userId, { role: "admin" });
-    } else {
-      profile = await storage.createProfile({ userId, role: "admin" });
-    }
-    res.json(profile);
+    if (exists) return res.status(403).json({ message: "An admin already exists. Contact your admin to be promoted." });
+    const userId = req.user.claims.sub;
+    const profile = await storage.getProfile(userId);
+    const updated = profile ? await storage.updateProfile(userId, { role: "admin" }) : await storage.createProfile({ userId, role: "admin" });
+    res.json(updated);
   });
 
-  // Stats overview
   app.get("/api/admin/stats", requireAdmin, async (_req, res) => {
     const allDeliveries = await storage.getAllDeliveries();
     const allUsers = await storage.getAllUsers();
@@ -147,53 +104,33 @@ export async function registerRoutes(
     });
   });
 
-  // All deliveries
-  app.get("/api/admin/deliveries", requireAdmin, async (_req, res) => {
-    const all = await storage.getAllDeliveries();
-    res.json(all);
-  });
+  app.get("/api/admin/deliveries", requireAdmin, async (_req, res) => res.json(await storage.getAllDeliveries()));
+  app.get("/api/admin/transactions", requireAdmin, async (_req, res) => res.json(await storage.getAllTransactions()));
+  app.get("/api/admin/users", requireAdmin, async (_req, res) => res.json(await storage.getAllUsers()));
 
-  // Force-update a delivery (status, unassign driver, etc.)
   app.patch("/api/admin/deliveries/:id", requireAdmin, async (req, res) => {
-    const schema = z.object({
-      status: z.enum(["pending", "assigned", "picked_up", "delivered"]).optional(),
-      driverId: z.string().nullable().optional(),
-    });
+    const schema = z.object({ status: z.enum(["pending", "assigned", "picked_up", "delivered"]).optional(), driverId: z.string().nullable().optional() });
     try {
       const input = schema.parse(req.body);
-      const delivery = await storage.updateDelivery(Number(req.params.id), input as any);
-      res.json(delivery);
+      res.json(await storage.updateDelivery(Number(req.params.id), input as any));
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       throw err;
     }
   });
 
-  // Delete a delivery
   app.delete("/api/admin/deliveries/:id", requireAdmin, async (req, res) => {
     await storage.deleteDelivery(Number(req.params.id));
     res.status(204).send();
   });
 
-  // All users with profiles
-  app.get("/api/admin/users", requireAdmin, async (_req, res) => {
-    const all = await storage.getAllUsers();
-    res.json(all);
-  });
-
-  // Change a user's role
   app.patch("/api/admin/users/:userId/role", requireAdmin, async (req, res) => {
     const schema = z.object({ role: z.enum(["customer", "driver", "admin"]) });
     try {
       const { role } = schema.parse(req.body);
       const { userId } = req.params;
-      let profile = await storage.getProfile(userId);
-      if (profile) {
-        profile = await storage.updateProfile(userId, { role });
-      } else {
-        profile = await storage.createProfile({ userId, role });
-      }
-      res.json(profile);
+      const profile = await storage.getProfile(userId);
+      res.json(profile ? await storage.updateProfile(userId, { role }) : await storage.createProfile({ userId, role }));
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       throw err;

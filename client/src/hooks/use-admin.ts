@@ -41,6 +41,25 @@ export interface AdminStats {
   hangingDeliveries: number;
 }
 
+export interface AdminTransaction {
+  id: number;
+  deliveryId: number;
+  amount: number;
+  status: string;
+  paymentMethod: string;
+  platformFee: number;
+  driverPayout: number;
+  createdAt: string | null;
+  deliveryDescription: string | null;
+  deliveryStatus: string | null;
+  customerName: string | null;
+  driverName: string | null;
+  pickupAddress: string | null;
+  dropoffAddress: string | null;
+  customerId: string | null;
+  driverId: string | null;
+}
+
 export function useAdminDeliveries() {
   return useQuery<AdminDelivery[]>({
     queryKey: ["/api/admin/deliveries"],
@@ -76,6 +95,18 @@ export function useAdminStats() {
   });
 }
 
+export function useAdminTransactions() {
+  return useQuery<AdminTransaction[]>({
+    queryKey: ["/api/admin/transactions"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/transactions", { credentials: "include" });
+      if (!res.ok) throw new Error("Forbidden");
+      return res.json();
+    },
+    refetchInterval: 15000,
+  });
+}
+
 export function useAdminUpdateDelivery() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -86,6 +117,7 @@ export function useAdminUpdateDelivery() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/deliveries"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
     },
   });
 }
@@ -100,6 +132,7 @@ export function useAdminDeleteDelivery() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/deliveries"] });
       queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/transactions"] });
     },
   });
 }
