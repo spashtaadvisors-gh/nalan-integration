@@ -9,7 +9,7 @@ import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Plus, Loader2 } from "lucide-react";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
 
 const formSchema = z.object({
@@ -23,7 +23,11 @@ const formSchema = z.object({
 
 type FormValues = z.infer<typeof formSchema>;
 
-export function CreateDeliveryDialog() {
+interface CreateDeliveryDialogProps {
+  initialPickup?: { address: string; coords: [number, number] } | null;
+}
+
+export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProps = {}) {
   const [open, setOpen] = useState(false);
   const { mutate, isPending } = useCreateDelivery();
   const { toast } = useToast();
@@ -39,6 +43,14 @@ export function CreateDeliveryDialog() {
       dropoffCoordinates: [40.7228, -74.016],
     },
   });
+
+  // Pre-fill pickup from current location whenever the dialog opens
+  useEffect(() => {
+    if (open && initialPickup) {
+      form.setValue("pickupAddress", initialPickup.address, { shouldValidate: true });
+      form.setValue("pickupCoordinates", initialPickup.coords, { shouldValidate: true });
+    }
+  }, [open, initialPickup]);
 
   const onSubmit = (values: FormValues) => {
     mutate(
@@ -81,6 +93,12 @@ export function CreateDeliveryDialog() {
       <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-2xl">Create Delivery Request</DialogTitle>
+          {initialPickup && (
+            <p className="text-sm text-muted-foreground flex items-center gap-1.5 mt-1">
+              <span className="w-2 h-2 rounded-full bg-green-500 inline-block" />
+              Pickup pre-filled from your current location
+            </p>
+          )}
         </DialogHeader>
 
         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6 pt-2">
@@ -117,13 +135,12 @@ export function CreateDeliveryDialog() {
             </div>
           </div>
 
-          {/* Row 2: pickup */}
+          {/* Pickup */}
           <div className="space-y-3 p-4 rounded-xl border border-border bg-muted/20">
-            <p className="text-sm font-semibold text-foreground flex items-center gap-2">
+            <p className="text-sm font-semibold flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-green-500 inline-block" />
               Pickup Location
             </p>
-
             <Controller
               control={form.control}
               name="pickupAddress"
@@ -144,28 +161,21 @@ export function CreateDeliveryDialog() {
             {form.formState.errors.pickupAddress && (
               <p className="text-destructive text-xs">{form.formState.errors.pickupAddress.message}</p>
             )}
-
             <Controller
               control={form.control}
               name="pickupCoordinates"
               render={({ field }) => (
-                <MapPicker
-                  value={field.value}
-                  onChange={(coords) => {
-                    field.onChange(coords);
-                  }}
-                />
+                <MapPicker value={field.value} onChange={field.onChange} />
               )}
             />
           </div>
 
-          {/* Row 3: dropoff */}
+          {/* Dropoff */}
           <div className="space-y-3 p-4 rounded-xl border border-border bg-muted/20">
-            <p className="text-sm font-semibold text-foreground flex items-center gap-2">
+            <p className="text-sm font-semibold flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block" />
               Dropoff Location
             </p>
-
             <Controller
               control={form.control}
               name="dropoffAddress"
@@ -186,17 +196,11 @@ export function CreateDeliveryDialog() {
             {form.formState.errors.dropoffAddress && (
               <p className="text-destructive text-xs">{form.formState.errors.dropoffAddress.message}</p>
             )}
-
             <Controller
               control={form.control}
               name="dropoffCoordinates"
               render={({ field }) => (
-                <MapPicker
-                  value={field.value}
-                  onChange={(coords) => {
-                    field.onChange(coords);
-                  }}
-                />
+                <MapPicker value={field.value} onChange={field.onChange} />
               )}
             />
           </div>
