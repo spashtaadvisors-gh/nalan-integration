@@ -1,17 +1,31 @@
 import { useUpdateProfile } from "@/hooks/use-profiles";
+import { useClaimAdmin } from "@/hooks/use-admin";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Car, Package, Loader2 } from "lucide-react";
+import { Car, Package, ShieldCheck, Loader2 } from "lucide-react";
 import { useState } from "react";
+import { useToast } from "@/hooks/use-toast";
 
 export function RoleSelection() {
   const { mutate, isPending } = useUpdateProfile();
+  const { mutate: claimAdmin, isPending: isClaiming } = useClaimAdmin();
+  const { toast } = useToast();
   const [selectedRole, setSelectedRole] = useState<"customer" | "driver" | null>(null);
+  const [showAdminClaim, setShowAdminClaim] = useState(false);
 
   const handleConfirm = () => {
-    if (selectedRole) {
-      mutate({ role: selectedRole });
-    }
+    if (selectedRole) mutate({ role: selectedRole });
+  };
+
+  const handleClaimAdmin = () => {
+    claimAdmin(undefined, {
+      onSuccess: () => {
+        toast({ title: "Admin access granted", description: "You now have full admin access." });
+      },
+      onError: (err: any) => {
+        toast({ title: "Cannot claim admin", description: err.message, variant: "destructive" });
+      },
+    });
   };
 
   return (
@@ -23,9 +37,10 @@ export function RoleSelection() {
         </div>
 
         <div className="grid md:grid-cols-2 gap-6">
-          <Card 
+          <Card
             className={`p-8 cursor-pointer transition-all hover:shadow-lg border-2 ${selectedRole === 'customer' ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50'}`}
             onClick={() => setSelectedRole("customer")}
+            data-testid="card-role-customer"
           >
             <div className="h-14 w-14 bg-blue-100 rounded-2xl flex items-center justify-center text-blue-600 mb-6">
               <Package className="w-7 h-7" />
@@ -36,9 +51,10 @@ export function RoleSelection() {
             </p>
           </Card>
 
-          <Card 
+          <Card
             className={`p-8 cursor-pointer transition-all hover:shadow-lg border-2 ${selectedRole === 'driver' ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50'}`}
             onClick={() => setSelectedRole("driver")}
+            data-testid="card-role-driver"
           >
             <div className="h-14 w-14 bg-purple-100 rounded-2xl flex items-center justify-center text-purple-600 mb-6">
               <Car className="w-7 h-7" />
@@ -51,15 +67,47 @@ export function RoleSelection() {
         </div>
 
         <div className="flex justify-center pt-4">
-          <Button 
-            size="lg" 
-            className="w-full md:w-auto min-w-[200px]" 
+          <Button
+            size="lg"
+            className="w-full md:w-auto min-w-[200px]"
             disabled={!selectedRole || isPending}
             onClick={handleConfirm}
+            data-testid="button-confirm-role"
           >
             {isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
             Continue as {selectedRole ? (selectedRole.charAt(0).toUpperCase() + selectedRole.slice(1)) : '...'}
           </Button>
+        </div>
+
+        {/* Admin bootstrap — only shown on demand */}
+        <div className="text-center border-t border-border pt-6">
+          {!showAdminClaim ? (
+            <button
+              className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-2 transition-colors"
+              onClick={() => setShowAdminClaim(true)}
+              data-testid="button-show-admin-claim"
+            >
+              Setting up this platform? Claim admin access
+            </button>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                <ShieldCheck className="w-4 h-4 text-red-500" />
+                <span>This will grant you full admin access. Only works if no admin exists yet.</span>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-red-300 text-red-700 hover:bg-red-50"
+                onClick={handleClaimAdmin}
+                disabled={isClaiming}
+                data-testid="button-claim-admin"
+              >
+                {isClaiming ? <Loader2 className="w-3.5 h-3.5 animate-spin mr-2" /> : <ShieldCheck className="w-3.5 h-3.5 mr-2" />}
+                Claim Admin Access
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </div>

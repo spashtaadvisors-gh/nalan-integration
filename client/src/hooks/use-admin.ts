@@ -1,0 +1,136 @@
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/queryClient";
+
+export interface AdminDelivery {
+  id: number;
+  description: string;
+  status: string;
+  price: number;
+  createdAt: string | null;
+  pickupAddress: string;
+  dropoffAddress: string;
+  pickupLat: number;
+  pickupLng: number;
+  dropoffLat: number;
+  dropoffLng: number;
+  customerId: string;
+  driverId: string | null;
+  customerName: string | null;
+  driverName: string | null;
+}
+
+export interface AdminUser {
+  id: string;
+  firstName: string | null;
+  lastName: string | null;
+  email: string | null;
+  role: string;
+  currentLat: number | null;
+  currentLng: number | null;
+}
+
+export interface AdminStats {
+  totalDeliveries: number;
+  pending: number;
+  assigned: number;
+  pickedUp: number;
+  delivered: number;
+  totalUsers: number;
+  totalDrivers: number;
+  totalCustomers: number;
+  hangingDeliveries: number;
+}
+
+export function useAdminDeliveries() {
+  return useQuery<AdminDelivery[]>({
+    queryKey: ["/api/admin/deliveries"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/deliveries", { credentials: "include" });
+      if (!res.ok) throw new Error("Forbidden");
+      return res.json();
+    },
+    refetchInterval: 15000,
+  });
+}
+
+export function useAdminUsers() {
+  return useQuery<AdminUser[]>({
+    queryKey: ["/api/admin/users"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/users", { credentials: "include" });
+      if (!res.ok) throw new Error("Forbidden");
+      return res.json();
+    },
+  });
+}
+
+export function useAdminStats() {
+  return useQuery<AdminStats>({
+    queryKey: ["/api/admin/stats"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/stats", { credentials: "include" });
+      if (!res.ok) throw new Error("Forbidden");
+      return res.json();
+    },
+    refetchInterval: 15000,
+  });
+}
+
+export function useAdminUpdateDelivery() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, ...data }: { id: number; status?: string; driverId?: string | null }) => {
+      const res = await apiRequest("PATCH", `/api/admin/deliveries/${id}`, data);
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/deliveries"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+    },
+  });
+}
+
+export function useAdminDeleteDelivery() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: number) => {
+      const res = await apiRequest("DELETE", `/api/admin/deliveries/${id}`);
+      return res;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/deliveries"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+    },
+  });
+}
+
+export function useAdminUpdateUserRole() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ userId, role }: { userId: string; role: string }) => {
+      const res = await apiRequest("PATCH", `/api/admin/users/${userId}/role`, { role });
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/stats"] });
+    },
+  });
+}
+
+export function useClaimAdmin() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/admin/claim", {});
+      if (!res.ok) {
+        const body = await res.json();
+        throw new Error(body.message ?? "Failed to claim admin");
+      }
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/profiles/me"] });
+    },
+  });
+}

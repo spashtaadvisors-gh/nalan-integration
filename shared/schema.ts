@@ -9,7 +9,7 @@ export * from "./models/auth";
 export const profiles = pgTable("profiles", {
   id: serial("id").primaryKey(),
   userId: varchar("user_id").notNull().references(() => users.id),
-  role: text("role", { enum: ["customer", "driver"] }).default("customer").notNull(),
+  role: text("role", { enum: ["customer", "driver", "admin"] }).default("customer").notNull(),
   currentLat: doublePrecision("current_lat"),
   currentLng: doublePrecision("current_lng"),
 });
