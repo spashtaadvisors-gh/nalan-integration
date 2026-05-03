@@ -69,6 +69,17 @@ export function AdminDashboard() {
   const visibleUsers = totalUsers || breakdownUsers.length;
   const visibleDrivers = totalDrivers || breakdownUsers.filter(u => u.role === "driver").length;
   const visibleCustomers = totalCustomers || breakdownUsers.filter(u => u.role === "customer").length;
+  const deliverySummary = [
+    { label: "Total Deliveries", value: totalDeliveries || breakdownDeliveries.length || 0 },
+    { label: "Pending", value: pendingDeliveries || breakdownDeliveries.filter(d => d.status === "pending").length || 0 },
+    { label: "In Progress", value: (assignedDeliveries + pickedUpDeliveries) || breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length || 0 },
+    { label: "Delivered", value: deliveredDeliveries || breakdownDeliveries.filter(d => d.status === "delivered").length || 0 },
+  ];
+  const userSummary = [
+    { label: "Total Users", value: visibleUsers || breakdownUsers.length || 0 },
+    { label: "Drivers", value: visibleDrivers || breakdownUsers.filter(u => u.role === "driver").length || 0 },
+    { label: "Hanging Deliveries", value: stats?.hangingDeliveries ?? hangingDeliveries.length ?? breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length ?? 0 },
+  ];
 
   const filteredDeliveries = deliveryRows.filter(d => {
     if (statusFilter !== "all" && d.status !== statusFilter) return false;
@@ -130,22 +141,27 @@ export function AdminDashboard() {
         {/* Stats */}
         <section>
           <h2 className="text-lg font-semibold mb-4">System Overview</h2>
-          {statsLoading ? (
+          {statsLoading || breakdownLoading ? (
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {[1, 2, 3, 4].map(i => <div key={i} className="h-24 bg-muted animate-pulse rounded-xl" />)}
             </div>
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
-                <StatCard icon={Package} label="Total Deliveries" value={totalDeliveries || breakdownDeliveries.length || 0} />
-                <StatCard icon={Clock} label="Pending" value={pendingDeliveries || breakdownDeliveries.filter(d => d.status === "pending").length || 0} />
-                <StatCard icon={Truck} label="In Progress" value={(assignedDeliveries + pickedUpDeliveries) || breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length || 0} />
-                <StatCard icon={CheckCircle2} label="Delivered" value={deliveredDeliveries || breakdownDeliveries.filter(d => d.status === "delivered").length || 0} />
+                {deliverySummary.map(item => (
+                  <StatCard key={item.label} icon={item.label === "Pending" ? Clock : item.label === "Delivered" ? CheckCircle2 : Package} label={item.label} value={item.value} />
+                ))}
               </div>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                <StatCard icon={Users} label="Total Users" value={visibleUsers || breakdownUsers.length || 0} />
-                <StatCard icon={Truck} label="Drivers" value={visibleDrivers || breakdownUsers.filter(u => u.role === "driver").length || 0} />
-                <StatCard icon={AlertTriangle} label="Hanging Deliveries" value={stats?.hangingDeliveries ?? hangingDeliveries.length ?? breakdownDeliveries.filter(d => d.status === "assigned" || d.status === "picked_up").length ?? 0} className={(stats?.hangingDeliveries ?? hangingDeliveries.length ?? 0) > 0 ? "border-yellow-300 bg-yellow-50" : ""} />
+                {userSummary.map(item => (
+                  <StatCard
+                    key={item.label}
+                    icon={item.label === "Drivers" ? Truck : item.label === "Hanging Deliveries" ? AlertTriangle : Users}
+                    label={item.label}
+                    value={item.value}
+                    className={item.label === "Hanging Deliveries" && Number(item.value) > 0 ? "border-yellow-300 bg-yellow-50" : ""}
+                  />
+                ))}
               </div>
             </>
           )}

@@ -97,7 +97,18 @@ export function useAdminStats() {
     queryFn: async () => {
       const res = await fetch("/api/admin/stats", { credentials: "include" });
       if (!res.ok) throw new Error("Forbidden");
-      return res.json();
+      const data = await res.json();
+      return {
+        totalDeliveries: Number(data?.totalDeliveries ?? 0),
+        pending: Number(data?.pending ?? 0),
+        assigned: Number(data?.assigned ?? 0),
+        pickedUp: Number(data?.pickedUp ?? 0),
+        delivered: Number(data?.delivered ?? 0),
+        totalUsers: Number(data?.totalUsers ?? 0),
+        totalDrivers: Number(data?.totalDrivers ?? 0),
+        totalCustomers: Number(data?.totalCustomers ?? 0),
+        hangingDeliveries: Number(data?.hangingDeliveries ?? 0),
+      };
     },
     refetchInterval: 15000,
   });
