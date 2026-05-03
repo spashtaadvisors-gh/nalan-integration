@@ -5,22 +5,25 @@ import { Card } from "@/components/ui/card";
 import { Car, Package, ShieldCheck, Loader2 } from "lucide-react";
 import { useState } from "react";
 import { useToast } from "@/hooks/use-toast";
+import { useLocation } from "wouter";
 
 export function RoleSelection() {
   const { mutate, isPending } = useUpdateProfile();
   const { mutate: claimAdmin, isPending: isClaiming } = useClaimAdmin();
   const { toast } = useToast();
+  const [, setLocation] = useLocation();
   const [selectedRole, setSelectedRole] = useState<"customer" | "driver" | null>(null);
   const [showAdminClaim, setShowAdminClaim] = useState(false);
 
   const handleConfirm = () => {
-    if (selectedRole) mutate({ role: selectedRole });
+    if (selectedRole) mutate({ role: selectedRole }, { onSuccess: () => setLocation("/dashboard") });
   };
 
   const handleClaimAdmin = () => {
     claimAdmin(undefined, {
       onSuccess: () => {
         toast({ title: "Admin access granted", description: "You now have full admin access." });
+        setLocation("/dashboard/admin");
       },
       onError: (err: any) => {
         toast({ title: "Cannot claim admin", description: err.message, variant: "destructive" });
@@ -79,7 +82,12 @@ export function RoleSelection() {
           </Button>
         </div>
 
-        {/* Admin bootstrap — only shown on demand */}
+        <div className="flex justify-center gap-3 pt-2">
+          <Button variant="outline" size="sm" onClick={() => setLocation("/dashboard/admin")} data-testid="button-open-admin-dashboard">
+            Admin Dashboard
+          </Button>
+        </div>
+
         <div className="text-center border-t border-border pt-6">
           {!showAdminClaim ? (
             <button

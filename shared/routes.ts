@@ -14,6 +14,12 @@ export const errorSchemas = {
   }),
 };
 
+const profileUpdateSchema = insertProfileSchema.partial();
+const deliveryUpdateSchema = z.object({
+  status: z.enum(['pending', 'assigned', 'picked_up', 'delivered']).optional(),
+  driverId: z.string().nullable().optional(),
+});
+
 export const api = {
   profiles: {
     get: {
@@ -27,7 +33,7 @@ export const api = {
     update: {
       method: 'PUT' as const,
       path: '/api/profiles/me',
-      input: insertProfileSchema.partial(),
+      input: profileUpdateSchema,
       responses: {
         200: z.custom<typeof profiles.$inferSelect>(),
         400: errorSchemas.validation,
@@ -66,10 +72,7 @@ export const api = {
     update: {
       method: 'PATCH' as const,
       path: '/api/deliveries/:id',
-      input: z.object({
-        status: z.enum(['pending', 'assigned', 'picked_up', 'delivered']).optional(),
-        driverId: z.string().optional(),
-      }),
+      input: deliveryUpdateSchema,
       responses: {
         200: z.custom<typeof deliveries.$inferSelect>(),
         404: errorSchemas.notFound,

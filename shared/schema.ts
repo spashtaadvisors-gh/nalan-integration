@@ -1,5 +1,4 @@
 import { pgTable, text, serial, integer, boolean, timestamp, doublePrecision, varchar } from "drizzle-orm/pg-core";
-import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 import { users } from "./models/auth";
 import { relations } from "drizzle-orm";
@@ -34,7 +33,7 @@ export const deliveries = pgTable("deliveries", {
   dropoffLng: doublePrecision("dropoff_lng").notNull(),
   status: text("status", { enum: ["pending", "assigned", "picked_up", "delivered"] }).default("pending").notNull(),
   description: text("description").notNull(),
-  price: integer("price").notNull(), // in cents
+  price: integer("price").notNull(),
   weightKg: doublePrecision("weight_kg"),
   notes: text("notes"),
   createdAt: timestamp("created_at").defaultNow(),
@@ -69,8 +68,37 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   driverDeliveries: many(deliveries, { relationName: "driver_deliveries" }),
 }));
 
-export const insertProfileSchema = createInsertSchema(profiles).omit({ id: true });
-export const insertDeliverySchema = createInsertSchema(deliveries).omit({ id: true, createdAt: true, customerId: true, driverId: true });
+export const insertProfileSchema = z.object({
+  userId: z.string(),
+  role: z.enum(["customer", "driver", "admin"]).optional(),
+  currentLat: z.number().nullable().optional(),
+  currentLng: z.number().nullable().optional(),
+  isAvailable: z.boolean().optional(),
+  displayName: z.string().nullable().optional(),
+  phone: z.string().nullable().optional(),
+  defaultAddress: z.string().nullable().optional(),
+  defaultAddressLat: z.number().nullable().optional(),
+  defaultAddressLng: z.number().nullable().optional(),
+  serviceRadiusKm: z.number().nullable().optional(),
+  maxWeightKg: z.number().nullable().optional(),
+});
+
+export const insertDeliverySchema = z.object({
+  customerId: z.string(),
+  driverId: z.string().nullable().optional(),
+  pickupAddress: z.string(),
+  pickupLat: z.number(),
+  pickupLng: z.number(),
+  dropoffAddress: z.string(),
+  dropoffLat: z.number(),
+  dropoffLng: z.number(),
+  status: z.enum(["pending", "assigned", "picked_up", "delivered"]).optional(),
+  description: z.string(),
+  price: z.number().int(),
+  weightKg: z.number().nullable().optional(),
+  notes: z.string().nullable().optional(),
+  createdAt: z.coerce.date().optional(),
+});
 
 export type Profile = typeof profiles.$inferSelect;
 export type InsertProfile = z.infer<typeof insertProfileSchema>;
