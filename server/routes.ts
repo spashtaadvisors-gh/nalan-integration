@@ -33,7 +33,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
       const userId = req.user.claims.sub;
       let profile = await storage.getProfile(userId);
       if (profile) profile = await storage.updateProfile(userId, input);
-      else profile = await storage.createProfile({ userId, role: input.role ?? "customer", currentLat: input.currentLat, currentLng: input.currentLng, isAvailable: input.isAvailable ?? false, displayName: input.displayName, phone: input.phone, defaultAddress: input.defaultAddress, defaultAddressLat: input.defaultAddressLat, defaultAddressLng: input.defaultAddressLng });
+      else profile = await storage.createProfile({ userId, role: input.role ?? "customer", currentLat: input.currentLat, currentLng: input.currentLng, isAvailable: input.isAvailable ?? false, displayName: input.displayName, phone: input.phone, defaultAddress: input.defaultAddress, defaultAddressLat: input.defaultAddressLat, defaultAddressLng: input.defaultAddressLng, serviceRadiusKm: input.serviceRadiusKm, maxWeightKg: input.maxWeightKg });
       res.json(profile);
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
@@ -107,6 +107,23 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.get("/api/admin/deliveries", requireAdmin, async (_req, res) => res.json(await storage.getAllDeliveries()));
   app.get("/api/admin/transactions", requireAdmin, async (_req, res) => res.json(await storage.getAllTransactions()));
   app.get("/api/admin/users", requireAdmin, async (_req, res) => res.json(await storage.getAllUsers()));
+
+  app.patch("/api/admin/deliveries/:id/claim", requireAdmin, async (req: any, res) => {
+    const schema = z.object({ driverId: z.string() });
+    try {
+      const { driverId } = schema.parse(req.body);
+      const id = Number(req.params.id);
+      const current = await storage.getDelivery(id);
+      if (!current) return res.status(404).json({ message: "Delivery not found" });
+      if (current.status !== "pending" || current.driverId) return res.status(409).json({ message: "This delivery was already taken by another driver" });
+      const updated = await storage.claimDelivery(id, driverId);
+      if (!updated) return res.status(409).json({ message: "This delivery was already taken by another driver" });
+      res.json(updated);
+    } catch (err) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      throw err;
+    }
+  });
 
   app.patch("/api/admin/deliveries/:id", requireAdmin, async (req, res) => {
     const schema = z.object({ status: z.enum(["pending", "assigned", "picked_up", "delivered"]).optional(), driverId: z.string().nullable().optional() });

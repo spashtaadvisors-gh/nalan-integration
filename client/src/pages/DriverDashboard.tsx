@@ -55,12 +55,9 @@ export function DriverDashboard() {
   const { mutate: updateStatus, isPending: isUpdating } = useUpdateDelivery();
 
   const isAvailable = profile?.isAvailable ?? false;
-
-  // Live filter state — seeded from profile on load, overridable
   const [radiusKm, setRadiusKm] = useState<string>("");
   const [maxWeightKg, setMaxWeightKg] = useState<string>("");
 
-  // Seed filter inputs from profile whenever profile loads
   useEffect(() => {
     if (profile) {
       const p = profile as any;
@@ -76,19 +73,13 @@ export function DriverDashboard() {
   const filtersActive = hasRadiusFilter || hasWeightFilter;
 
   const myDeliveries = allDeliveries?.filter(d => d.driverId === user?.id) || [];
-
-  const pendingDeliveries = isAvailable
-    ? (allDeliveries?.filter(d => d.status === 'pending') || [])
-    : [];
-
-  // Apply filters
+  const pendingDeliveries = isAvailable ? (allDeliveries?.filter(d => d.status === 'pending') || []) : [];
   const availableDeliveries = pendingDeliveries.filter(d => {
-    // Radius filter: needs driver location + pickup coords
-    if (hasRadiusFilter && location.coords) {
+    if (hasRadiusFilter) {
+      if (!location.coords) return false;
       const dist = haversineKm(location.coords[0], location.coords[1], d.pickupLat, d.pickupLng);
       if (dist > parsedRadius) return false;
     }
-    // Weight filter: only reject if delivery has a weight AND it exceeds the limit
     if (hasWeightFilter) {
       const w = (d as any).weightKg;
       if (w != null && w > parsedMaxWeight) return false;
@@ -96,9 +87,7 @@ export function DriverDashboard() {
     return true;
   });
 
-  const displayName = profile?.displayName
-    || [user?.firstName, user?.lastName].filter(Boolean).join(" ")
-    || "Profile";
+  const displayName = profile?.displayName || [user?.firstName, user?.lastName].filter(Boolean).join(" ") || "Profile";
 
   const handleToggleAvailability = () => {
     const next = !isAvailable;
@@ -113,7 +102,11 @@ export function DriverDashboard() {
   const handleAction = (id: number, action: string) => {
     if (action === "accept") {
       updateStatus({ id, status: "assigned", driverId: user?.id }, {
-        onSuccess: () => toast({ title: "Accepted!", description: "Delivery assigned to you." })
+        onSuccess: () => toast({ title: "Accepted!", description: "Delivery assigned to you." }),
+        onError: () => {
+          toast({ title: "Taken by someone else", description: "Another driver already accepted this delivery.", variant: "destructive" });
+          refetch();
+        },
       });
     } else if (action === "pickup") {
       updateStatus({ id, status: "picked_up" }, {
@@ -158,13 +151,9 @@ export function DriverDashboard() {
               disabled={isTogglingAvailability}
               data-testid="button-toggle-availability"
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition-all
-                ${isAvailable
-                  ? "bg-green-500 text-white border-green-600 hover:bg-green-600"
-                  : "bg-muted text-muted-foreground border-border hover:bg-muted/80"}`}
+                ${isAvailable ? "bg-green-500 text-white border-green-600 hover:bg-green-600" : "bg-muted text-muted-foreground border-border hover:bg-muted/80"}`}
             >
-              {isTogglingAvailability
-                ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                : isAvailable ? <Power className="w-3.5 h-3.5" /> : <PowerOff className="w-3.5 h-3.5" />}
+              {isTogglingAvailability ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : isAvailable ? <Power className="w-3.5 h-3.5" /> : <PowerOff className="w-3.5 h-3.5" />}
               {isAvailable ? "Available" : "Offline"}
             </button>
 
@@ -188,10 +177,7 @@ export function DriverDashboard() {
       </header>
 
       <div className="flex-1 flex overflow-hidden">
-        {/* Sidebar */}
         <div className="w-full md:w-[400px] border-r border-border bg-muted/10 flex flex-col overflow-hidden">
-
-          {/* Availability status banner */}
           {isAvailable ? (
             <div className="px-4 py-2.5 bg-green-50 border-b border-green-200 flex items-center gap-2 text-sm text-green-800 shrink-0">
               <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse shrink-0" />
@@ -205,7 +191,6 @@ export function DriverDashboard() {
             </div>
           )}
 
-          {/* Driver info strip */}
           {(profile?.displayName || profile?.phone) && (
             <div className="px-4 py-2 bg-background border-b border-border/50 text-xs text-muted-foreground flex items-center gap-3 shrink-0">
               {profile.displayName && <span className="font-medium text-foreground">{profile.displayName}</span>}
@@ -213,7 +198,6 @@ export function DriverDashboard() {
             </div>
           )}
 
-          {/* Current location strip */}
           {location.address && (
             <div className="px-4 py-2 bg-blue-50 border-b border-blue-100 text-xs text-blue-700 flex items-center gap-1.5 shrink-0">
               <Navigation className="w-3 h-3 shrink-0" />
@@ -232,15 +216,11 @@ export function DriverDashboard() {
                 </TabsTrigger>
               </TabsList>
 
-              {/* Filter toggle button */}
               {isAvailable && (
                 <button
                   onClick={() => setFiltersOpen(v => !v)}
                   data-testid="button-toggle-filters"
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors
-                    ${filtersActive
-                      ? "border-primary/40 bg-primary/5 text-primary"
-                      : "border-border bg-background text-muted-foreground hover:bg-muted/50"}`}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors ${filtersActive ? "border-primary/40 bg-primary/5 text-primary" : "border-border bg-background text-muted-foreground hover:bg-muted/50"}`}
                 >
                   <span className="flex items-center gap-1.5">
                     <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -255,24 +235,18 @@ export function DriverDashboard() {
                 </button>
               )}
 
-              {/* Filter panel */}
               {isAvailable && filtersOpen && (
                 <div className="bg-muted/30 border border-border rounded-xl p-3 space-y-3">
                   <div className="flex items-center justify-between mb-1">
                     <p className="text-xs font-semibold text-foreground">Filter available orders</p>
                     {filtersActive && (
-                      <button
-                        onClick={clearFilters}
-                        className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
-                        data-testid="button-clear-filters"
-                      >
+                      <button onClick={clearFilters} className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1" data-testid="button-clear-filters">
                         <X className="w-3 h-3" /> Clear
                       </button>
                     )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
-                    {/* Radius */}
                     <div className="space-y-1">
                       <Label className="text-xs text-muted-foreground">Pickup radius</Label>
                       <div className="relative">
@@ -294,7 +268,6 @@ export function DriverDashboard() {
                       )}
                     </div>
 
-                    {/* Max weight */}
                     <div className="space-y-1">
                       <Label className="text-xs text-muted-foreground">Max package weight</Label>
                       <div className="relative">
@@ -345,9 +318,7 @@ export function DriverDashboard() {
               ) : availableDeliveries.length === 0 ? (
                 <div className="mt-8 text-center space-y-2">
                   <p className="text-sm text-muted-foreground">
-                    {filtersActive
-                      ? "No orders match your current filters."
-                      : "No jobs available right now."}
+                    {filtersActive ? "No orders match your current filters." : "No jobs available right now."}
                   </p>
                   {filtersActive && pendingDeliveries.length > 0 && (
                     <button onClick={clearFilters} className="text-xs text-primary underline underline-offset-2 font-medium" data-testid="button-clear-filters-empty">
@@ -374,7 +345,6 @@ export function DriverDashboard() {
           </Tabs>
         </div>
 
-        {/* Map */}
         <div className="flex-1 hidden md:block relative bg-gray-100">
           <MapContainer center={location.coords ?? [40.7128, -74.006]} zoom={13} style={{ height: "100%", width: "100%" }}>
             <TileLayer

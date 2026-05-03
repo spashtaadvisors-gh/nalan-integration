@@ -3,7 +3,7 @@ import {
   users, profiles, deliveries,
   type Profile, type Delivery, type InsertProfile, type InsertDelivery
 } from "@shared/schema";
-import { eq, inArray, desc } from "drizzle-orm";
+import { eq, inArray, desc, and, isNull } from "drizzle-orm";
 
 export type DeliveryWithDriver = Delivery & {
   driverCurrentLat?: number | null;
@@ -60,6 +60,7 @@ export interface IStorage {
   getUserDeliveries(userId: string, role: 'customer' | 'driver'): Promise<DeliveryWithDriver[]>;
   createDelivery(delivery: InsertDelivery): Promise<Delivery>;
   updateDelivery(id: number, updates: Partial<Delivery>): Promise<Delivery>;
+  claimDelivery(id: number, driverId: string): Promise<Delivery | undefined>;
   deleteDelivery(id: number): Promise<void>;
   getAllDeliveries(): Promise<AdminDeliveryRow[]>;
   getAllUsers(): Promise<AdminUserRow[]>;
@@ -131,6 +132,15 @@ export class DatabaseStorage implements IStorage {
     return updated;
   }
 
+  async claimDelivery(id: number, driverId: string): Promise<Delivery | undefined> {
+    const [updated] = await db
+      .update(deliveries)
+      .set({ driverId, status: 'assigned' })
+      .where(and(eq(deliveries.id, id), eq(deliveries.status, 'pending'), isNull(deliveries.driverId)))
+      .returning();
+    return updated;
+  }
+
   async deleteDelivery(id: number): Promise<void> {
     await db.delete(deliveries).where(eq(deliveries.id, id));
   }
@@ -142,10 +152,9 @@ export class DatabaseStorage implements IStorage {
     const driverIds = rows.map(r => r.driverId).filter((v): v is string => !!v);
     const allIds = Array.from(new Set([...customerIds, ...driverIds]));
     const allUsers = allIds.length > 0
-      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, username: users.username }).from(users).where(inArray(users.id, allIds))
+      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(inArray(users.id, allIds))
       : [];
     const userMap = Object.fromEntries(allUsers.map(u => [u.id, `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.id]));
-    const loginMap = Object.fromEntries(allUsers.map(u => [u.id, u.username ?? null]));
     const driverProfiles = driverIds.length > 0
       ? await db.select({ userId: profiles.userId, currentLat: profiles.currentLat, currentLng: profiles.currentLng }).from(profiles).where(inArray(profiles.userId, driverIds))
       : [];
@@ -154,9 +163,9 @@ export class DatabaseStorage implements IStorage {
     return rows.map(row => ({
       ...row,
       customerName: userMap[row.customerId] ?? null,
-      customerLogin: loginMap[row.customerId] ?? null,
+      customerLogin: null,
       driverName: row.driverId ? (userMap[row.driverId] ?? null) : null,
-      driverLogin: row.driverId ? (loginMap[row.driverId] ?? null) : null,
+      driverLogin: null,
       driverCurrentLat: row.driverId ? (driverPosMap[row.driverId]?.currentLat ?? null) : null,
       driverCurrentLng: row.driverId ? (driverPosMap[row.driverId]?.currentLng ?? null) : null,
     }));
@@ -185,10 +194,9 @@ export class DatabaseStorage implements IStorage {
     const driverIds = rows.map(r => r.driverId).filter((v): v is string => !!v);
     const allIds = Array.from(new Set([...customerIds, ...driverIds]));
     const allUsers = allIds.length > 0
-      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName, username: users.username }).from(users).where(inArray(users.id, allIds))
+      ? await db.select({ id: users.id, firstName: users.firstName, lastName: users.lastName }).from(users).where(inArray(users.id, allIds))
       : [];
     const userMap = Object.fromEntries(allUsers.map(u => [u.id, `${u.firstName ?? ''} ${u.lastName ?? ''}`.trim() || u.id]));
-    const loginMap = Object.fromEntries(allUsers.map(u => [u.id, u.username ?? null]));
 
     return rows.map((delivery) => {
       const amount = delivery.price;
@@ -206,9 +214,9 @@ export class DatabaseStorage implements IStorage {
         deliveryDescription: delivery.description,
         deliveryStatus: delivery.status,
         customerName: userMap[delivery.customerId] ?? null,
-        customerLogin: loginMap[delivery.customerId] ?? null,
+        customerLogin: null,
         driverName: delivery.driverId ? (userMap[delivery.driverId] ?? null) : null,
-        driverLogin: delivery.driverId ? (loginMap[delivery.driverId] ?? null) : null,
+        driverLogin: null,
         pickupAddress: delivery.pickupAddress,
         dropoffAddress: delivery.dropoffAddress,
         customerId: delivery.customerId,
