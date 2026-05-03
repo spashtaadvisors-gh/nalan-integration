@@ -6,12 +6,15 @@ import { useWatchLocation } from "@/hooks/use-location";
 import { DeliveryCard } from "@/components/DeliveryCard";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { Button } from "@/components/ui/button";
-import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff, ChevronDown } from "lucide-react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff, ChevronDown, SlidersHorizontal, X } from "lucide-react";
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { Fragment } from "react";
+import { haversineKm } from "@/lib/geo";
 
 const pickupIcon = new L.Icon({
   iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/markers/marker-icon-2x-green.png',
@@ -46,16 +49,52 @@ export function DriverDashboard() {
   const { data: profile } = useProfile();
   const { mutate: updateProfile, isPending: isTogglingAvailability } = useUpdateProfile();
   const [profileOpen, setProfileOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const { data: allDeliveries, refetch, isLoading } = useDeliveries();
   const { mutate: updateStatus, isPending: isUpdating } = useUpdateDelivery();
 
   const isAvailable = profile?.isAvailable ?? false;
 
+  // Live filter state — seeded from profile on load, overridable
+  const [radiusKm, setRadiusKm] = useState<string>("");
+  const [maxWeightKg, setMaxWeightKg] = useState<string>("");
+
+  // Seed filter inputs from profile whenever profile loads
+  useEffect(() => {
+    if (profile) {
+      const p = profile as any;
+      setRadiusKm(p.serviceRadiusKm != null ? String(p.serviceRadiusKm) : "");
+      setMaxWeightKg(p.maxWeightKg != null ? String(p.maxWeightKg) : "");
+    }
+  }, [profile?.id]);
+
+  const parsedRadius = parseFloat(radiusKm);
+  const parsedMaxWeight = parseFloat(maxWeightKg);
+  const hasRadiusFilter = !isNaN(parsedRadius) && parsedRadius > 0;
+  const hasWeightFilter = !isNaN(parsedMaxWeight) && parsedMaxWeight > 0;
+  const filtersActive = hasRadiusFilter || hasWeightFilter;
+
   const myDeliveries = allDeliveries?.filter(d => d.driverId === user?.id) || [];
-  const availableDeliveries = isAvailable
+
+  const pendingDeliveries = isAvailable
     ? (allDeliveries?.filter(d => d.status === 'pending') || [])
     : [];
+
+  // Apply filters
+  const availableDeliveries = pendingDeliveries.filter(d => {
+    // Radius filter: needs driver location + pickup coords
+    if (hasRadiusFilter && location.coords) {
+      const dist = haversineKm(location.coords[0], location.coords[1], d.pickupLat, d.pickupLng);
+      if (dist > parsedRadius) return false;
+    }
+    // Weight filter: only reject if delivery has a weight AND it exceeds the limit
+    if (hasWeightFilter) {
+      const w = (d as any).weightKg;
+      if (w != null && w > parsedMaxWeight) return false;
+    }
+    return true;
+  });
 
   const displayName = profile?.displayName
     || [user?.firstName, user?.lastName].filter(Boolean).join(" ")
@@ -87,6 +126,11 @@ export function DriverDashboard() {
     }
   };
 
+  const clearFilters = () => {
+    setRadiusKm("");
+    setMaxWeightKg("");
+  };
+
   return (
     <div className="h-screen flex flex-col bg-background overflow-hidden">
       <header className="bg-background border-b border-border z-30 shrink-0">
@@ -99,7 +143,6 @@ export function DriverDashboard() {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Location badge */}
             {location.isLocating ? (
               <span data-testid="status-locating" className="text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 px-2 py-1 rounded-full hidden sm:flex items-center gap-1">
                 <Loader2 className="w-3 h-3 animate-spin" /> Getting location…
@@ -110,7 +153,6 @@ export function DriverDashboard() {
               </span>
             ) : null}
 
-            {/* Availability toggle */}
             <button
               onClick={handleToggleAvailability}
               disabled={isTogglingAvailability}
@@ -126,7 +168,6 @@ export function DriverDashboard() {
               {isAvailable ? "Available" : "Offline"}
             </button>
 
-            {/* Clickable name → profile sheet */}
             <button
               onClick={() => setProfileOpen(true)}
               data-testid="button-open-profile"
@@ -164,7 +205,7 @@ export function DriverDashboard() {
             </div>
           )}
 
-          {/* Driver info strip (name + phone from profile) */}
+          {/* Driver info strip */}
           {(profile?.displayName || profile?.phone) && (
             <div className="px-4 py-2 bg-background border-b border-border/50 text-xs text-muted-foreground flex items-center gap-3 shrink-0">
               {profile.displayName && <span className="font-medium text-foreground">{profile.displayName}</span>}
@@ -180,19 +221,113 @@ export function DriverDashboard() {
             </div>
           )}
 
-          <Tabs defaultValue="available" className="flex-1 flex flex-col">
-            <div className="p-4 pb-0">
+          <Tabs defaultValue="available" className="flex-1 flex flex-col overflow-hidden">
+            <div className="p-4 pb-0 space-y-3">
               <TabsList className="w-full grid grid-cols-2">
                 <TabsTrigger value="available" data-testid="tab-available">
-                  Available ({availableDeliveries.length})
+                  Available ({availableDeliveries.length}{pendingDeliveries.length !== availableDeliveries.length ? `/${pendingDeliveries.length}` : ""})
                 </TabsTrigger>
                 <TabsTrigger value="mine" data-testid="tab-mine">
                   My Tasks ({myDeliveries.length})
                 </TabsTrigger>
               </TabsList>
+
+              {/* Filter toggle button */}
+              {isAvailable && (
+                <button
+                  onClick={() => setFiltersOpen(v => !v)}
+                  data-testid="button-toggle-filters"
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-xs font-medium transition-colors
+                    ${filtersActive
+                      ? "border-primary/40 bg-primary/5 text-primary"
+                      : "border-border bg-background text-muted-foreground hover:bg-muted/50"}`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    Filters
+                    {filtersActive && (
+                      <span className="ml-1 bg-primary text-primary-foreground rounded-full w-4 h-4 flex items-center justify-center text-[10px] font-bold">
+                        {(hasRadiusFilter ? 1 : 0) + (hasWeightFilter ? 1 : 0)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-muted-foreground">{filtersOpen ? "▲" : "▼"}</span>
+                </button>
+              )}
+
+              {/* Filter panel */}
+              {isAvailable && filtersOpen && (
+                <div className="bg-muted/30 border border-border rounded-xl p-3 space-y-3">
+                  <div className="flex items-center justify-between mb-1">
+                    <p className="text-xs font-semibold text-foreground">Filter available orders</p>
+                    {filtersActive && (
+                      <button
+                        onClick={clearFilters}
+                        className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1"
+                        data-testid="button-clear-filters"
+                      >
+                        <X className="w-3 h-3" /> Clear
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    {/* Radius */}
+                    <div className="space-y-1">
+                      <Label className="text-xs text-muted-foreground">Pickup radius</Label>
+                      <div className="relative">
+                        <Input
+                          type="number"
+                          step="0.5"
+                          min="0.5"
+                          max="500"
+                          placeholder="any"
+                          className="h-8 text-xs pr-9"
+                          value={radiusKm}
+                          onChange={e => setRadiusKm(e.target.value)}
+                          data-testid="input-filter-radius"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground">km</span>
+                      </div>
+                      {hasRadiusFilter && !location.coords && (
+                        <p className="text-[10px] text-yellow-600">Enable location tracking to use radius filter.</p>
+                      )}
+                    </div>
+
+                    {/* Max weight */}
+                    <div className="space-y-1">
+                      <Label className="text-xs text-muted-foreground">Max package weight</Label>
+                      <div className="relative">
+                        <Input
+                          type="number"
+                          step="0.5"
+                          min="0.1"
+                          max="5000"
+                          placeholder="any"
+                          className="h-8 text-xs pr-9"
+                          value={maxWeightKg}
+                          onChange={e => setMaxWeightKg(e.target.value)}
+                          data-testid="input-filter-weight"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground">kg</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-muted-foreground leading-relaxed">
+                    {hasRadiusFilter && hasWeightFilter
+                      ? `Showing pickups within ${parsedRadius} km · packages ≤ ${parsedMaxWeight} kg`
+                      : hasRadiusFilter
+                        ? `Showing pickups within ${parsedRadius} km from your location`
+                        : hasWeightFilter
+                          ? `Showing packages up to ${parsedMaxWeight} kg`
+                          : "No filters active — showing all pending orders"}
+                  </p>
+                </div>
+              )}
             </div>
 
-            <TabsContent value="available" className="flex-1 overflow-y-auto p-4 space-y-4">
+            <TabsContent value="available" className="flex-1 overflow-y-auto p-4 space-y-4 mt-0">
               {!isAvailable ? (
                 <div className="mt-8 text-center space-y-3">
                   <div className="inline-flex h-14 w-14 items-center justify-center rounded-full bg-muted">
@@ -208,7 +343,18 @@ export function DriverDashboard() {
                   {[1, 2].map(i => <div key={i} className="h-36 bg-muted animate-pulse rounded-xl" />)}
                 </div>
               ) : availableDeliveries.length === 0 ? (
-                <p className="text-center text-muted-foreground mt-8">No jobs available right now.</p>
+                <div className="mt-8 text-center space-y-2">
+                  <p className="text-sm text-muted-foreground">
+                    {filtersActive
+                      ? "No orders match your current filters."
+                      : "No jobs available right now."}
+                  </p>
+                  {filtersActive && pendingDeliveries.length > 0 && (
+                    <button onClick={clearFilters} className="text-xs text-primary underline underline-offset-2 font-medium" data-testid="button-clear-filters-empty">
+                      Clear filters to see {pendingDeliveries.length} pending order{pendingDeliveries.length > 1 ? "s" : ""}
+                    </button>
+                  )}
+                </div>
               ) : (
                 availableDeliveries.map(d => (
                   <DeliveryCard key={d.id} delivery={d} role="driver" onAction={(a) => handleAction(d.id, a)} isLoading={isUpdating} />
@@ -216,7 +362,7 @@ export function DriverDashboard() {
               )}
             </TabsContent>
 
-            <TabsContent value="mine" className="flex-1 overflow-y-auto p-4 space-y-4">
+            <TabsContent value="mine" className="flex-1 overflow-y-auto p-4 space-y-4 mt-0">
               {myDeliveries.length === 0 ? (
                 <p className="text-center text-muted-foreground mt-8">You haven't accepted any jobs.</p>
               ) : (
@@ -247,6 +393,7 @@ export function DriverDashboard() {
                     </p>
                     {profile?.phone && <p className="text-xs text-gray-500 mt-0.5">{profile.phone}</p>}
                     {location.address && <p className="text-xs text-gray-400 mt-0.5 max-w-[160px]">{location.address}</p>}
+                    {hasRadiusFilter && <p className="text-xs text-blue-600 mt-0.5">Radius: {parsedRadius} km</p>}
                   </div>
                 </Popup>
               </Marker>
@@ -258,6 +405,14 @@ export function DriverDashboard() {
                   <div className="p-2">
                     <h3 className="font-bold text-sm">{d.description}</h3>
                     <p className="text-xs mt-1">Pickup: {d.pickupAddress}</p>
+                    {(d as any).weightKg != null && (
+                      <p className="text-xs text-muted-foreground mt-0.5">Weight: {(d as any).weightKg} kg</p>
+                    )}
+                    {location.coords && (
+                      <p className="text-xs text-blue-600 mt-0.5">
+                        {haversineKm(location.coords[0], location.coords[1], d.pickupLat, d.pickupLng).toFixed(1)} km away
+                      </p>
+                    )}
                     <p className="font-bold text-primary mt-1">${(d.price / 100).toFixed(2)}</p>
                     <Button size="sm" className="w-full mt-2" onClick={() => handleAction(d.id, "accept")}>Accept</Button>
                   </div>

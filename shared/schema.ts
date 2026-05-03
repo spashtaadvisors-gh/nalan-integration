@@ -18,6 +18,8 @@ export const profiles = pgTable("profiles", {
   defaultAddress: text("default_address"),
   defaultAddressLat: doublePrecision("default_address_lat"),
   defaultAddressLng: doublePrecision("default_address_lng"),
+  serviceRadiusKm: doublePrecision("service_radius_km"),
+  maxWeightKg: doublePrecision("max_weight_kg"),
 });
 
 export const deliveries = pgTable("deliveries", {
@@ -33,6 +35,7 @@ export const deliveries = pgTable("deliveries", {
   status: text("status", { enum: ["pending", "assigned", "picked_up", "delivered"] }).default("pending").notNull(),
   description: text("description").notNull(),
   price: integer("price").notNull(), // in cents
+  weightKg: doublePrecision("weight_kg"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 

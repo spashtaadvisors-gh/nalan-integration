@@ -8,13 +8,14 @@ import { useCreateDelivery } from "@/hooks/use-deliveries";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Plus, Loader2 } from "lucide-react";
+import { Plus, Loader2, Weight } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
 
 const formSchema = z.object({
   description: z.string().min(3, "Description must be at least 3 characters"),
   priceDollars: z.number().min(1, "Price must be at least $1").max(10000, "Price cannot exceed $10,000"),
+  weightKg: z.number().min(0.1).max(5000).optional(),
   pickupAddress: z.string().min(3, "Pickup address is required"),
   dropoffAddress: z.string().min(3, "Dropoff address is required"),
   pickupCoordinates: z.tuple([z.number(), z.number()]),
@@ -37,6 +38,7 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
     defaultValues: {
       description: "",
       priceDollars: 25,
+      weightKg: undefined,
       pickupAddress: "",
       dropoffAddress: "",
       pickupCoordinates: [40.7128, -74.006],
@@ -44,7 +46,6 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
     },
   });
 
-  // Pre-fill pickup from current location whenever the dialog opens
   useEffect(() => {
     if (open && initialPickup) {
       form.setValue("pickupAddress", initialPickup.address, { shouldValidate: true });
@@ -57,6 +58,7 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
       {
         description: values.description,
         price: Math.round(values.priceDollars * 100),
+        weightKg: values.weightKg ?? null,
         pickupAddress: values.pickupAddress,
         pickupLat: values.pickupCoordinates[0],
         pickupLng: values.pickupCoordinates[1],
@@ -64,7 +66,7 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
         dropoffLat: values.dropoffCoordinates[0],
         dropoffLng: values.dropoffCoordinates[1],
         status: "pending",
-      },
+      } as any,
       {
         onSuccess: () => {
           setOpen(false);
@@ -133,6 +135,31 @@ export function CreateDeliveryDialog({ initialPickup }: CreateDeliveryDialogProp
                 <p className="text-destructive text-xs">{form.formState.errors.priceDollars.message}</p>
               )}
             </div>
+          </div>
+
+          {/* Weight field */}
+          <div className="space-y-2">
+            <Label className="flex items-center gap-1.5">
+              <Weight className="w-3.5 h-3.5 text-muted-foreground" />
+              Package Weight
+              <span className="text-muted-foreground font-normal text-xs ml-1">(optional — helps match available drivers)</span>
+            </Label>
+            <div className="relative w-48">
+              <Input
+                type="number"
+                step="0.1"
+                min="0.1"
+                max="5000"
+                placeholder="e.g. 2.5"
+                className="pr-10"
+                {...form.register("weightKg", { valueAsNumber: true })}
+                data-testid="input-weight"
+              />
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">kg</span>
+            </div>
+            {form.formState.errors.weightKg && (
+              <p className="text-destructive text-xs">{form.formState.errors.weightKg.message}</p>
+            )}
           </div>
 
           {/* Pickup */}

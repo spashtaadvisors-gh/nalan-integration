@@ -17,7 +17,7 @@ import { AddressAutocomplete } from "./AddressAutocomplete";
 import { useProfile, useUpdateProfile } from "@/hooks/use-profiles";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, User, Phone, MapPin, Shield } from "lucide-react";
+import { Loader2, User, Phone, MapPin, Shield, Radius, Weight } from "lucide-react";
 
 const schema = z.object({
   displayName: z.string().min(1, "Name is required").max(80),
@@ -25,6 +25,8 @@ const schema = z.object({
   defaultAddress: z.string().optional().or(z.literal("")),
   defaultAddressLat: z.number().optional(),
   defaultAddressLng: z.number().optional(),
+  serviceRadiusKm: z.number().min(0.5).max(500).optional().or(z.literal("" as any)),
+  maxWeightKg: z.number().min(0.1).max(5000).optional().or(z.literal("" as any)),
 });
 
 type FormValues = z.infer<typeof schema>;
@@ -48,10 +50,11 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
       displayName: "",
       phone: "",
       defaultAddress: "",
+      serviceRadiusKm: undefined,
+      maxWeightKg: undefined,
     },
   });
 
-  // Populate form from existing profile data whenever the sheet opens
   useEffect(() => {
     if (open && profile) {
       const nameFromProfile = profile.displayName ?? "";
@@ -60,6 +63,8 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
         displayName: nameFromProfile || nameFromAuth,
         phone: profile.phone ?? "",
         defaultAddress: profile.defaultAddress ?? "",
+        serviceRadiusKm: (profile as any).serviceRadiusKm ?? undefined,
+        maxWeightKg: (profile as any).maxWeightKg ?? undefined,
       });
       if (profile.defaultAddressLat && profile.defaultAddressLng) {
         setDefaultAddressCoords([profile.defaultAddressLat, profile.defaultAddressLng]);
@@ -77,6 +82,8 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
         defaultAddress: values.defaultAddress || null,
         defaultAddressLat: values.defaultAddressLat ?? (defaultAddressCoords?.[0] ?? null),
         defaultAddressLng: values.defaultAddressLng ?? (defaultAddressCoords?.[1] ?? null),
+        serviceRadiusKm: (values.serviceRadiusKm as any) === "" ? null : values.serviceRadiusKm ?? null,
+        maxWeightKg: (values.maxWeightKg as any) === "" ? null : values.maxWeightKg ?? null,
       } as any,
       {
         onSuccess: () => {
@@ -97,6 +104,8 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
       ? "bg-red-100 text-red-700"
       : "bg-gray-100 text-gray-700";
 
+  const isDriver = profile?.role === "driver";
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full sm:max-w-md overflow-y-auto">
@@ -108,7 +117,7 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
             My Profile
           </SheetTitle>
           <SheetDescription>
-            Update your display name, contact info, and default pickup address.
+            Update your display name, contact info, and preferences.
           </SheetDescription>
         </SheetHeader>
 
@@ -186,6 +195,71 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
               testId="input-default-address"
             />
           </div>
+
+          {/* Driver-only: service radius + weight capacity */}
+          {isDriver && (
+            <>
+              <Separator />
+              <div className="space-y-1 mb-1">
+                <p className="text-sm font-semibold">Driver Filters</p>
+                <p className="text-xs text-muted-foreground">
+                  These preferences filter which orders appear in your available jobs list.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label className="flex items-center gap-1.5">
+                    <Radius className="w-3.5 h-3.5 text-muted-foreground" />
+                    Service Radius
+                    <span className="text-muted-foreground font-normal text-xs">(optional)</span>
+                  </Label>
+                  <div className="relative">
+                    <Input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="500"
+                      placeholder="e.g. 15"
+                      className="pr-9"
+                      {...form.register("serviceRadiusKm", { valueAsNumber: true })}
+                      data-testid="input-service-radius"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">km</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">Only show pickups within this distance from you.</p>
+                  {form.formState.errors.serviceRadiusKm && (
+                    <p className="text-destructive text-xs">{form.formState.errors.serviceRadiusKm.message as string}</p>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <Label className="flex items-center gap-1.5">
+                    <Weight className="w-3.5 h-3.5 text-muted-foreground" />
+                    Max Weight
+                    <span className="text-muted-foreground font-normal text-xs">(optional)</span>
+                  </Label>
+                  <div className="relative">
+                    <Input
+                      type="number"
+                      step="0.5"
+                      min="0.1"
+                      max="5000"
+                      placeholder="e.g. 50"
+                      className="pr-9"
+                      {...form.register("maxWeightKg", { valueAsNumber: true })}
+                      data-testid="input-max-weight"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">kg</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">Hide orders heavier than this.</p>
+                  {form.formState.errors.maxWeightKg && (
+                    <p className="text-destructive text-xs">{form.formState.errors.maxWeightKg.message as string}</p>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="flex gap-2 pt-2">
             <Button
