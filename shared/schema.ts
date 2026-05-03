@@ -13,6 +13,11 @@ export const profiles = pgTable("profiles", {
   currentLat: doublePrecision("current_lat"),
   currentLng: doublePrecision("current_lng"),
   isAvailable: boolean("is_available").default(false).notNull(),
+  displayName: text("display_name"),
+  phone: text("phone"),
+  defaultAddress: text("default_address"),
+  defaultAddressLat: doublePrecision("default_address_lat"),
+  defaultAddressLng: doublePrecision("default_address_lng"),
 });
 
 export const deliveries = pgTable("deliveries", {

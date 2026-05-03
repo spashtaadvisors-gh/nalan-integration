@@ -1,23 +1,36 @@
+import { useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
+import { useProfile } from "@/hooks/use-profiles";
 import { useDeliveries } from "@/hooks/use-deliveries";
 import { useCurrentLocation } from "@/hooks/use-location";
 import { DeliveryCard } from "@/components/DeliveryCard";
 import { CreateDeliveryDialog } from "@/components/CreateDeliveryDialog";
+import { ProfileSheet } from "@/components/ProfileSheet";
 import { Button } from "@/components/ui/button";
-import { LogOut, Package, LocateFixed, Loader2 } from "lucide-react";
+import { LogOut, Package, LocateFixed, Loader2, ChevronDown } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export function CustomerDashboard() {
   const { user, logout } = useAuth();
+  const { data: profile } = useProfile();
   const { data: deliveries, isLoading } = useDeliveries({ role: "customer" });
   const location = useCurrentLocation();
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const activeDeliveries = deliveries?.filter(d => ['pending', 'assigned', 'picked_up'].includes(d.status)) || [];
   const pastDeliveries = deliveries?.filter(d => d.status === 'delivered') || [];
 
-  const initialPickup = location.coords && location.address
-    ? { address: location.address, coords: location.coords }
-    : null;
+  // Prefer saved default address, fall back to live geolocation
+  const initialPickup =
+    profile?.defaultAddress && profile.defaultAddressLat && profile.defaultAddressLng
+      ? { address: profile.defaultAddress, coords: [profile.defaultAddressLat, profile.defaultAddressLng] as [number, number] }
+      : location.coords && location.address
+        ? { address: location.address, coords: location.coords }
+        : null;
+
+  const displayName = profile?.displayName
+    || [user?.firstName, user?.lastName].filter(Boolean).join(" ")
+    || "Profile";
 
   return (
     <div className="min-h-screen bg-muted/20 pb-20">
@@ -29,41 +42,34 @@ export function CustomerDashboard() {
             </div>
             My Deliveries
           </h1>
-          <div className="flex items-center gap-3">
+
+          <div className="flex items-center gap-2">
             {/* Location badge */}
             {location.isLocating ? (
-              <span
-                data-testid="status-locating"
-                className="hidden sm:flex items-center gap-1.5 text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 px-2 py-1 rounded-full"
-              >
-                <Loader2 className="w-3 h-3 animate-spin" />
-                Getting location…
+              <span className="hidden sm:flex items-center gap-1.5 text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 px-2 py-1 rounded-full" data-testid="status-locating">
+                <Loader2 className="w-3 h-3 animate-spin" /> Getting location…
               </span>
             ) : location.coords ? (
-              <span
-                data-testid="status-location-found"
-                className="hidden sm:flex items-center gap-1.5 text-xs font-medium bg-green-50 text-green-700 border border-green-200 px-2 py-1 rounded-full"
-                title={location.address ?? undefined}
-              >
-                <LocateFixed className="w-3 h-3" />
-                Location found
+              <span className="hidden sm:flex items-center gap-1.5 text-xs font-medium bg-green-50 text-green-700 border border-green-200 px-2 py-1 rounded-full" title={location.address ?? undefined} data-testid="status-location-found">
+                <LocateFixed className="w-3 h-3" /> Location found
               </span>
-            ) : (
-              <span
-                data-testid="status-location-unavailable"
-                className="hidden sm:flex items-center gap-1.5 text-xs font-medium bg-muted text-muted-foreground border border-border px-2 py-1 rounded-full"
-              >
-                <LocateFixed className="w-3 h-3" />
-                Location off
-              </span>
-            )}
+            ) : null}
 
-            <span className="text-sm text-muted-foreground hidden sm:inline">
-              Welcome, {user?.firstName}
-            </span>
+            {/* Clickable name → profile sheet */}
+            <button
+              onClick={() => setProfileOpen(true)}
+              data-testid="button-open-profile"
+              className="flex items-center gap-1.5 text-sm font-medium text-foreground hover:text-primary transition-colors px-2 py-1 rounded-lg hover:bg-muted/60"
+            >
+              <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center text-primary text-xs font-bold">
+                {displayName.charAt(0).toUpperCase()}
+              </div>
+              <span className="hidden sm:inline">{displayName}</span>
+              <ChevronDown className="w-3 h-3 text-muted-foreground" />
+            </button>
+
             <Button variant="ghost" size="sm" onClick={() => logout()} data-testid="button-logout">
-              <LogOut className="w-4 h-4 mr-2" />
-              Sign Out
+              <LogOut className="w-4 h-4" />
             </Button>
           </div>
         </div>
@@ -117,6 +123,8 @@ export function CustomerDashboard() {
           </TabsContent>
         </Tabs>
       </main>
+
+      <ProfileSheet open={profileOpen} onOpenChange={setProfileOpen} />
     </div>
   );
 }

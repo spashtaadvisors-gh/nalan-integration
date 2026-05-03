@@ -1,11 +1,12 @@
+import { useState, useEffect } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useDeliveries, useUpdateDelivery } from "@/hooks/use-deliveries";
 import { useProfile, useUpdateProfile } from "@/hooks/use-profiles";
 import { useWatchLocation } from "@/hooks/use-location";
 import { DeliveryCard } from "@/components/DeliveryCard";
+import { ProfileSheet } from "@/components/ProfileSheet";
 import { Button } from "@/components/ui/button";
-import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff } from "lucide-react";
-import { useEffect } from "react";
+import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff, ChevronDown } from "lucide-react";
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -44,6 +45,7 @@ export function DriverDashboard() {
   const location = useWatchLocation();
   const { data: profile } = useProfile();
   const { mutate: updateProfile, isPending: isTogglingAvailability } = useUpdateProfile();
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const { data: allDeliveries, refetch, isLoading } = useDeliveries();
   const { mutate: updateStatus, isPending: isUpdating } = useUpdateDelivery();
@@ -51,19 +53,20 @@ export function DriverDashboard() {
   const isAvailable = profile?.isAvailable ?? false;
 
   const myDeliveries = allDeliveries?.filter(d => d.driverId === user?.id) || [];
-  // Only show available jobs when driver is available
   const availableDeliveries = isAvailable
     ? (allDeliveries?.filter(d => d.status === 'pending') || [])
     : [];
+
+  const displayName = profile?.displayName
+    || [user?.firstName, user?.lastName].filter(Boolean).join(" ")
+    || "Profile";
 
   const handleToggleAvailability = () => {
     const next = !isAvailable;
     updateProfile({ isAvailable: next }, {
       onSuccess: () => toast({
         title: next ? "You're now available" : "You're now offline",
-        description: next
-          ? "New delivery jobs will appear in your queue."
-          : "You won't receive new job requests.",
+        description: next ? "New delivery jobs will appear in your queue." : "You won't receive new job requests.",
       }),
     });
   };
@@ -98,21 +101,12 @@ export function DriverDashboard() {
           <div className="flex items-center gap-2">
             {/* Location badge */}
             {location.isLocating ? (
-              <span
-                data-testid="status-locating"
-                className="text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 px-2 py-1 rounded-full hidden sm:flex items-center gap-1"
-              >
-                <Loader2 className="w-3 h-3 animate-spin" />
-                Getting location…
+              <span data-testid="status-locating" className="text-xs font-medium bg-yellow-50 text-yellow-700 border border-yellow-200 px-2 py-1 rounded-full hidden sm:flex items-center gap-1">
+                <Loader2 className="w-3 h-3 animate-spin" /> Getting location…
               </span>
             ) : location.isTracking ? (
-              <span
-                data-testid="status-tracking"
-                className="text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 px-2 py-1 rounded-full hidden sm:flex items-center gap-1"
-                title={location.address ?? undefined}
-              >
-                <Navigation className="w-3 h-3" />
-                Tracking
+              <span data-testid="status-tracking" className="text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200 px-2 py-1 rounded-full hidden sm:flex items-center gap-1" title={location.address ?? undefined}>
+                <Navigation className="w-3 h-3" /> Tracking
               </span>
             ) : null}
 
@@ -121,20 +115,28 @@ export function DriverDashboard() {
               onClick={handleToggleAvailability}
               disabled={isTogglingAvailability}
               data-testid="button-toggle-availability"
-              className={`
-                flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition-all
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs font-semibold transition-all
                 ${isAvailable
                   ? "bg-green-500 text-white border-green-600 hover:bg-green-600"
-                  : "bg-muted text-muted-foreground border-border hover:bg-muted/80"}
-              `}
+                  : "bg-muted text-muted-foreground border-border hover:bg-muted/80"}`}
             >
               {isTogglingAvailability
                 ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                : isAvailable
-                  ? <Power className="w-3.5 h-3.5" />
-                  : <PowerOff className="w-3.5 h-3.5" />
-              }
+                : isAvailable ? <Power className="w-3.5 h-3.5" /> : <PowerOff className="w-3.5 h-3.5" />}
               {isAvailable ? "Available" : "Offline"}
+            </button>
+
+            {/* Clickable name → profile sheet */}
+            <button
+              onClick={() => setProfileOpen(true)}
+              data-testid="button-open-profile"
+              className="flex items-center gap-1.5 text-sm font-medium text-foreground hover:text-primary transition-colors px-2 py-1 rounded-lg hover:bg-muted/60"
+            >
+              <div className="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center text-primary text-xs font-bold">
+                {displayName.charAt(0).toUpperCase()}
+              </div>
+              <span className="hidden sm:inline max-w-[100px] truncate">{displayName}</span>
+              <ChevronDown className="w-3 h-3 text-muted-foreground" />
             </button>
 
             <Button variant="ghost" size="sm" onClick={() => logout()} data-testid="button-logout">
@@ -159,6 +161,14 @@ export function DriverDashboard() {
             <div className="px-4 py-2.5 bg-muted border-b border-border flex items-center gap-2 text-sm text-muted-foreground shrink-0">
               <PowerOff className="w-3.5 h-3.5 shrink-0" />
               <span>You're offline — toggle available to receive jobs</span>
+            </div>
+          )}
+
+          {/* Driver info strip (name + phone from profile) */}
+          {(profile?.displayName || profile?.phone) && (
+            <div className="px-4 py-2 bg-background border-b border-border/50 text-xs text-muted-foreground flex items-center gap-3 shrink-0">
+              {profile.displayName && <span className="font-medium text-foreground">{profile.displayName}</span>}
+              {profile.phone && <span>{profile.phone}</span>}
             </div>
           )}
 
@@ -189,12 +199,7 @@ export function DriverDashboard() {
                     <PowerOff className="w-6 h-6 text-muted-foreground" />
                   </div>
                   <p className="text-sm text-muted-foreground">You're currently offline.</p>
-                  <button
-                    onClick={handleToggleAvailability}
-                    disabled={isTogglingAvailability}
-                    className="text-xs text-primary underline underline-offset-2 font-medium"
-                    data-testid="button-go-available"
-                  >
+                  <button onClick={handleToggleAvailability} disabled={isTogglingAvailability} className="text-xs text-primary underline underline-offset-2 font-medium" data-testid="button-go-available">
                     Go available to see jobs
                   </button>
                 </div>
@@ -206,13 +211,7 @@ export function DriverDashboard() {
                 <p className="text-center text-muted-foreground mt-8">No jobs available right now.</p>
               ) : (
                 availableDeliveries.map(d => (
-                  <DeliveryCard
-                    key={d.id}
-                    delivery={d}
-                    role="driver"
-                    onAction={(a) => handleAction(d.id, a)}
-                    isLoading={isUpdating}
-                  />
+                  <DeliveryCard key={d.id} delivery={d} role="driver" onAction={(a) => handleAction(d.id, a)} isLoading={isUpdating} />
                 ))
               )}
             </TabsContent>
@@ -222,13 +221,7 @@ export function DriverDashboard() {
                 <p className="text-center text-muted-foreground mt-8">You haven't accepted any jobs.</p>
               ) : (
                 myDeliveries.map(d => (
-                  <DeliveryCard
-                    key={d.id}
-                    delivery={d}
-                    role="driver"
-                    onAction={(a) => handleAction(d.id, a)}
-                    isLoading={isUpdating}
-                  />
+                  <DeliveryCard key={d.id} delivery={d} role="driver" onAction={(a) => handleAction(d.id, a)} isLoading={isUpdating} />
                 ))
               )}
             </TabsContent>
@@ -237,33 +230,28 @@ export function DriverDashboard() {
 
         {/* Map */}
         <div className="flex-1 hidden md:block relative bg-gray-100">
-          <MapContainer
-            center={location.coords ?? [40.7128, -74.006]}
-            zoom={13}
-            style={{ height: "100%", width: "100%" }}
-          >
+          <MapContainer center={location.coords ?? [40.7128, -74.006]} zoom={13} style={{ height: "100%", width: "100%" }}>
             <TileLayer
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
               url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
             />
             <MapCenterControl position={location.coords} />
 
-            {/* Driver's live position */}
             {location.coords && (
               <Marker position={location.coords} icon={driverIcon}>
                 <Popup>
                   <div className="p-1">
-                    <p className="font-bold text-sm">Your Location</p>
+                    <p className="font-bold text-sm">{displayName}</p>
                     <p className={`text-xs mt-0.5 font-medium ${isAvailable ? "text-green-600" : "text-gray-400"}`}>
                       {isAvailable ? "● Available" : "● Offline"}
                     </p>
-                    {location.address && <p className="text-xs text-gray-500 mt-0.5">{location.address}</p>}
+                    {profile?.phone && <p className="text-xs text-gray-500 mt-0.5">{profile.phone}</p>}
+                    {location.address && <p className="text-xs text-gray-400 mt-0.5 max-w-[160px]">{location.address}</p>}
                   </div>
                 </Popup>
               </Marker>
             )}
 
-            {/* Available jobs — only shown when driver is available */}
             {isAvailable && availableDeliveries.map(d => (
               <Marker key={`pickup-${d.id}`} position={[d.pickupLat, d.pickupLng]} icon={pickupIcon}>
                 <Popup>
@@ -271,22 +259,15 @@ export function DriverDashboard() {
                     <h3 className="font-bold text-sm">{d.description}</h3>
                     <p className="text-xs mt-1">Pickup: {d.pickupAddress}</p>
                     <p className="font-bold text-primary mt-1">${(d.price / 100).toFixed(2)}</p>
-                    <Button size="sm" className="w-full mt-2" onClick={() => handleAction(d.id, "accept")}>
-                      Accept
-                    </Button>
+                    <Button size="sm" className="w-full mt-2" onClick={() => handleAction(d.id, "accept")}>Accept</Button>
                   </div>
                 </Popup>
               </Marker>
             ))}
 
-            {/* My active jobs */}
             {myDeliveries.filter(d => d.status !== 'delivered').map(d => (
               <Fragment key={`job-${d.id}`}>
-                <Marker
-                  position={[d.pickupLat, d.pickupLng]}
-                  icon={pickupIcon}
-                  opacity={d.status === 'picked_up' ? 0.5 : 1}
-                >
+                <Marker position={[d.pickupLat, d.pickupLng]} icon={pickupIcon} opacity={d.status === 'picked_up' ? 0.5 : 1}>
                   <Popup>Pickup: {d.pickupAddress}</Popup>
                 </Marker>
                 <Marker position={[d.dropoffLat, d.dropoffLng]} icon={dropoffIcon}>
@@ -296,7 +277,6 @@ export function DriverDashboard() {
             ))}
           </MapContainer>
 
-          {/* Availability overlay on map when offline */}
           {!isAvailable && (
             <div className="absolute inset-0 bg-black/10 flex items-center justify-center z-[999] pointer-events-none">
               <div className="bg-white/95 backdrop-blur rounded-2xl px-6 py-4 shadow-xl text-center pointer-events-auto">
@@ -308,9 +288,7 @@ export function DriverDashboard() {
                   disabled={isTogglingAvailability}
                   className="bg-green-500 hover:bg-green-600 text-white text-xs font-semibold px-4 py-2 rounded-lg transition-colors flex items-center gap-1.5 mx-auto"
                 >
-                  {isTogglingAvailability
-                    ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    : <Power className="w-3.5 h-3.5" />}
+                  {isTogglingAvailability ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Power className="w-3.5 h-3.5" />}
                   Go Available
                 </button>
               </div>
@@ -327,6 +305,8 @@ export function DriverDashboard() {
           </div>
         </div>
       </div>
+
+      <ProfileSheet open={profileOpen} onOpenChange={setProfileOpen} />
     </div>
   );
 }
