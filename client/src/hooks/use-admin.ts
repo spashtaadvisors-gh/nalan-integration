@@ -66,7 +66,8 @@ export function useAdminDeliveries() {
     queryFn: async () => {
       const res = await fetch("/api/admin/deliveries", { credentials: "include" });
       if (!res.ok) throw new Error("Forbidden");
-      return res.json();
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
     },
     refetchInterval: 15000,
   });
@@ -78,7 +79,8 @@ export function useAdminUsers() {
     queryFn: async () => {
       const res = await fetch("/api/admin/users", { credentials: "include" });
       if (!res.ok) throw new Error("Forbidden");
-      return res.json();
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
     },
   });
 }
@@ -101,7 +103,8 @@ export function useAdminTransactions() {
     queryFn: async () => {
       const res = await fetch("/api/admin/transactions", { credentials: "include" });
       if (!res.ok) throw new Error("Forbidden");
-      return res.json();
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
     },
     refetchInterval: 15000,
   });
