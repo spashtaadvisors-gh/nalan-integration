@@ -12,6 +12,7 @@ export const profiles = pgTable("profiles", {
   role: text("role", { enum: ["customer", "driver", "admin"] }).default("customer").notNull(),
   currentLat: doublePrecision("current_lat"),
   currentLng: doublePrecision("current_lng"),
+  isAvailable: boolean("is_available").default(false).notNull(),
 });
 
 export const deliveries = pgTable("deliveries", {
