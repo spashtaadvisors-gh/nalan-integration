@@ -1,11 +1,10 @@
-import { MapContainer, TileLayer, Marker, useMapEvents } from "react-leaflet";
-import { useState, useEffect } from "react";
+import { MapContainer, TileLayer, Marker, useMapEvents, useMap } from "react-leaflet";
+import { useEffect } from "react";
 import L from "leaflet";
 import markerIcon from "leaflet/dist/images/marker-icon.png";
 import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
 import markerShadow from "leaflet/dist/images/marker-shadow.png";
 
-// Fix for leaflet marker icons
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 L.Icon.Default.mergeOptions({
   iconUrl: markerIcon,
@@ -13,49 +12,55 @@ L.Icon.Default.mergeOptions({
   shadowUrl: markerShadow,
 });
 
-function LocationMarker({ position, setPosition }: { position: [number, number] | null, setPosition: (pos: [number, number]) => void }) {
+function MapRecenter({ position }: { position: [number, number] }) {
+  const map = useMap();
+  useEffect(() => {
+    map.setView(position, map.getZoom());
+  }, [position, map]);
+  return null;
+}
+
+function LocationMarker({
+  position,
+  setPosition,
+}: {
+  position: [number, number] | null;
+  setPosition: (pos: [number, number]) => void;
+}) {
   useMapEvents({
     click(e) {
       setPosition([e.latlng.lat, e.latlng.lng]);
     },
   });
-
-  return position === null ? null : (
-    <Marker position={position} />
-  );
+  return position === null ? null : <Marker position={position} />;
 }
 
 interface MapPickerProps {
-  label: string;
   value: [number, number] | null;
   onChange: (pos: [number, number]) => void;
 }
 
-export function MapPicker({ label, value, onChange }: MapPickerProps) {
+export function MapPicker({ value, onChange }: MapPickerProps) {
+  const center: [number, number] = value ?? [40.7128, -74.006];
+
   return (
-    <div className="space-y-2">
-      <label className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
-        {label} <span className="text-muted-foreground font-normal ml-1">(Click on map)</span>
-      </label>
-      <div className="h-[200px] w-full rounded-md border overflow-hidden relative z-0">
-        <MapContainer 
-          center={value || [40.7128, -74.0060]} 
-          zoom={13} 
-          scrollWheelZoom={false} 
-          style={{ height: "100%", width: "100%" }}
-        >
-          <TileLayer
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-            url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
-          />
-          <LocationMarker position={value} setPosition={onChange} />
-        </MapContainer>
+    <div className="h-[180px] w-full rounded-md border overflow-hidden relative z-0">
+      <MapContainer
+        center={center}
+        zoom={14}
+        scrollWheelZoom={false}
+        style={{ height: "100%", width: "100%" }}
+      >
+        <TileLayer
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          url="https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
+        />
+        {value && <MapRecenter position={value} />}
+        <LocationMarker position={value} setPosition={onChange} />
+      </MapContainer>
+      <div className="absolute bottom-1 right-1 z-[1000] bg-background/80 backdrop-blur text-xs px-1.5 py-0.5 rounded text-muted-foreground pointer-events-none">
+        Click to reposition pin
       </div>
-      {value && (
-        <p className="text-xs text-muted-foreground">
-          Selected: {value[0].toFixed(6)}, {value[1].toFixed(6)}
-        </p>
-      )}
     </div>
   );
 }
