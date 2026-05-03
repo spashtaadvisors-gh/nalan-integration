@@ -67,6 +67,12 @@ export function DriverDashboard() {
     }
   }, [profile?.id]);
 
+  useEffect(() => {
+    if (profile?.serviceRadiusKm == null && location.coords && radiusKm === "") {
+      setRadiusKm("10");
+    }
+  }, [location.coords, profile?.serviceRadiusKm, radiusKm]);
+
   const parsedRadius = parseFloat(radiusKm);
   const parsedMaxWeight = parseFloat(maxWeightKg);
   const hasRadiusFilter = !isNaN(parsedRadius) && parsedRadius > 0;
@@ -282,14 +288,17 @@ export function DriverDashboard() {
 
                   <div className="grid grid-cols-2 gap-3">
                     <div className="space-y-1">
-                      <Label className="text-xs text-muted-foreground">Pickup radius</Label>
+                      <Label className="text-xs text-muted-foreground">
+                        Pickup radius
+                        <span className="ml-1 text-[10px]">(from your live location)</span>
+                      </Label>
                       <div className="relative">
                         <Input
                           type="number"
                           step="0.5"
                           min="0.5"
                           max="500"
-                          placeholder="any"
+                          placeholder="profile default"
                           className="h-8 text-xs pr-9"
                           value={radiusKm}
                           onChange={e => setRadiusKm(e.target.value)}
@@ -303,14 +312,17 @@ export function DriverDashboard() {
                     </div>
 
                     <div className="space-y-1">
-                      <Label className="text-xs text-muted-foreground">Max package weight</Label>
+                      <Label className="text-xs text-muted-foreground">
+                        Max package weight
+                        <span className="ml-1 text-[10px]">(from your profile)</span>
+                      </Label>
                       <div className="relative">
                         <Input
                           type="number"
                           step="0.5"
                           min="0.1"
                           max="5000"
-                          placeholder="any"
+                          placeholder="profile default"
                           className="h-8 text-xs pr-9"
                           value={maxWeightKg}
                           onChange={e => setMaxWeightKg(e.target.value)}
