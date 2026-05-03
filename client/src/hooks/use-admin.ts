@@ -41,6 +41,12 @@ export interface AdminStats {
   hangingDeliveries: number;
 }
 
+export interface AdminBreakdown {
+  deliveries: AdminDelivery[];
+  users: AdminUser[];
+  transactions: AdminTransaction[];
+}
+
 export interface AdminTransaction {
   id: number;
   deliveryId: number;
@@ -168,5 +174,22 @@ export function useClaimAdmin() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/profiles/me"] });
     },
+  });
+}
+
+export function useAdminBreakdown() {
+  return useQuery<AdminBreakdown>({
+    queryKey: ["/api/admin/breakdown"],
+    queryFn: async () => {
+      const res = await fetch("/api/admin/breakdown", { credentials: "include" });
+      if (!res.ok) throw new Error("Forbidden");
+      const data = await res.json();
+      return {
+        deliveries: Array.isArray(data.deliveries) ? data.deliveries : [],
+        users: Array.isArray(data.users) ? data.users : [],
+        transactions: Array.isArray(data.transactions) ? data.transactions : [],
+      };
+    },
+    refetchInterval: 15000,
   });
 }

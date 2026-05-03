@@ -133,6 +133,14 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
   app.get("/api/admin/deliveries", requireAdmin, async (_req, res) => res.json(await storage.getAllDeliveries()));
   app.get("/api/admin/transactions", requireAdmin, async (_req, res) => res.json(await storage.getAllTransactions()));
   app.get("/api/admin/users", requireAdmin, async (_req, res) => res.json(await storage.getAllUsers()));
+  app.get("/api/admin/breakdown", requireAdmin, async (_req, res) => {
+    const [deliveries, users, transactions] = await Promise.all([
+      storage.getAllDeliveries(),
+      storage.getAllUsers(),
+      storage.getAllTransactions(),
+    ]);
+    res.json({ deliveries, users, transactions });
+  });
 
   app.patch("/api/admin/deliveries/:id/claim", requireAdmin, async (req: any, res) => {
     const schema = z.object({ driverId: z.string() });
