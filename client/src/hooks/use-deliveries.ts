@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api, buildUrl, type InsertDelivery } from "@shared/routes";
+import { api, buildUrl } from "@shared/routes";
+import type { InsertDelivery } from "@shared/schema";
 
 const POLL_INTERVAL = 5_000; // 5 seconds — tighter for concurrency visibility
 

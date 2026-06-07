@@ -3,7 +3,7 @@ import {
   users, profiles, deliveries,
   type Profile, type Delivery, type InsertProfile, type InsertDelivery
 } from "@shared/schema";
-import { eq, inArray, desc, and, isNull } from "drizzle-orm";
+import { eq, inArray, desc, and, isNull, sql } from "drizzle-orm";
 
 export type DeliveryWithDriver = Delivery & {
   driverCurrentLat?: number | null;
@@ -238,19 +238,17 @@ export class DatabaseStorage implements IStorage {
   }
 
   async createApiCredential(name: string, tokenHash: string, scopes: string[]): Promise<ApiCredential> {
-    const [row] = await db.execute(
-      `insert into api_credentials (name, token_hash, scopes, active) values ($1, $2, $3, true) returning id, name, token_hash as "tokenHash", scopes, active, created_at as "createdAt"`,
-      [name, tokenHash, scopes]
+    const result = await db.execute(
+      sql`insert into api_credentials (name, token_hash, scopes, active) values (${name}, ${tokenHash}, ${scopes}, true) returning id, name, token_hash as "tokenHash", scopes, active, created_at as "createdAt"`
     ) as any;
-    return row;
+    return result.rows[0];
   }
 
   async getApiCredentialByHash(tokenHash: string): Promise<ApiCredential | undefined> {
     const result = await db.execute(
-      `select id, name, token_hash as "tokenHash", scopes, active, created_at as "createdAt" from api_credentials where token_hash = $1 and active = true limit 1`,
-      [tokenHash]
+      sql`select id, name, token_hash as "tokenHash", scopes, active, created_at as "createdAt" from api_credentials where token_hash = ${tokenHash} and active = true limit 1`
     ) as any;
-    return result[0];
+    return result.rows[0];
   }
 
   async listApiCredentials(): Promise<ApiCredential[]> {
