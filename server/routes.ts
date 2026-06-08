@@ -18,7 +18,7 @@ async function requireAdmin(req: any, res: any, next: any) {
 }
 
 export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
-  await setupAuth(app);
+  setupAuth(app);
   registerAuthRoutes(app);
 
   app.get(api.profiles.get.path, requireAuth, async (req: any, res) => {
