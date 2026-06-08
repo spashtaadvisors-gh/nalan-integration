@@ -63,7 +63,7 @@ export const api = {
     create: {
       method: 'POST' as const,
       path: '/api/deliveries',
-      input: insertDeliverySchema,
+      input: insertDeliverySchema.omit({ customerId: true, source: true, externalOrderId: true }),
       responses: {
         201: z.custom<typeof deliveries.$inferSelect>(),
         400: errorSchemas.validation,
