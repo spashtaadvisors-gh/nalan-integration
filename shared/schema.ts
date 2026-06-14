@@ -19,6 +19,7 @@ export const profiles = pgTable("profiles", {
   defaultAddressLng: doublePrecision("default_address_lng"),
   serviceRadiusKm: doublePrecision("service_radius_km"),
   maxWeightKg: doublePrecision("max_weight_kg"),
+  allowRoleSwitching: boolean("allow_role_switching").default(true).notNull(),
 });
 
 export const deliveries = pgTable("deliveries", {
@@ -81,6 +82,7 @@ export const insertProfileSchema = z.object({
   defaultAddressLng: z.number().nullable().optional(),
   serviceRadiusKm: z.number().nullable().optional(),
   maxWeightKg: z.number().nullable().optional(),
+  allowRoleSwitching: z.boolean().optional(),
 });
 
 export const insertDeliverySchema = z.object({

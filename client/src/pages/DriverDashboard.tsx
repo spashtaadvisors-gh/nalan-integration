@@ -149,8 +149,8 @@ export function DriverDashboard() {
               <RefreshCw className="w-3 h-3 mr-2" /> Refresh
             </Button>
 
-            {/* Role toggle */}
-            <div className="flex items-center bg-muted rounded-full p-0.5 text-xs font-semibold">
+            {/* Role toggle — only when user has opted in */}
+            {profile?.allowRoleSwitching !== false && <div className="flex items-center bg-muted rounded-full p-0.5 text-xs font-semibold">
               <button
                 onClick={() => switchRole("customer")}
                 disabled={isSwitching}
@@ -167,7 +167,7 @@ export function DriverDashboard() {
               >
                 <Truck className="w-3 h-3" /> Driver
               </button>
-            </div>
+            </div>}
           </div>
 
           <div className="flex items-center gap-2">

@@ -29,7 +29,7 @@ import { useProfile, useUpdateProfile, useSwitchRole } from "@/hooks/use-profile
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
 import { Switch } from "@/components/ui/switch";
-import { Loader2, User, Phone, MapPin, Shield, Radius, Weight, Power, RefreshCw } from "lucide-react";
+import { Loader2, User, Phone, MapPin, Shield, Radius, Weight, Power, RefreshCw, ArrowLeftRight } from "lucide-react";
 
 const schema = z.object({
   displayName: z.string().min(1, "Name is required").max(80),
@@ -40,6 +40,7 @@ const schema = z.object({
   serviceRadiusKm: z.number().min(0.5).max(500).optional().or(z.literal("" as any)),
   maxWeightKg: z.number().min(0.1).max(5000).optional().or(z.literal("" as any)),
   isAvailable: z.boolean().optional(),
+  allowRoleSwitching: z.boolean().optional(),
 });
 
 type FormValues = z.infer<typeof schema>;
@@ -82,6 +83,7 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
         serviceRadiusKm: (profile as any).serviceRadiusKm ?? undefined,
         maxWeightKg: (profile as any).maxWeightKg ?? undefined,
         isAvailable: profile.isAvailable ?? false,
+        allowRoleSwitching: profile.allowRoleSwitching ?? true,
       });
       if (profile.defaultAddressLat && profile.defaultAddressLng) {
         setDefaultAddressCoords([profile.defaultAddressLat, profile.defaultAddressLng]);
@@ -102,6 +104,7 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
         serviceRadiusKm: (values.serviceRadiusKm as any) === "" ? null : values.serviceRadiusKm ?? null,
         maxWeightKg: (values.maxWeightKg as any) === "" ? null : values.maxWeightKg ?? null,
         isAvailable: values.isAvailable ?? false,
+        allowRoleSwitching: values.allowRoleSwitching ?? true,
       } as any,
       {
         onSuccess: () => {
@@ -319,6 +322,24 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
                 />
               </div>
               </>
+            )}
+
+            {/* Allow role switching toggle — visible to all non-admin users */}
+            {!isAdmin && (
+              <div className="flex items-center justify-between p-3 rounded-xl border border-border bg-muted/20">
+                <div className="flex items-center gap-2">
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-muted-foreground" />
+                  <div>
+                    <p className="text-sm font-medium">Allow mode switching</p>
+                    <p className="text-xs text-muted-foreground">Show the Customer / Driver toggle on your dashboard.</p>
+                  </div>
+                </div>
+                <Switch
+                  checked={form.watch("allowRoleSwitching") ?? true}
+                  onCheckedChange={(v) => form.setValue("allowRoleSwitching", v)}
+                  data-testid="switch-allow-role-switching"
+                />
+              </div>
             )}
 
             <div className="flex gap-2 pt-2">

@@ -83,8 +83,8 @@ export function CustomerDashboard() {
             My Deliveries
           </h1>
 
-          {/* Role toggle */}
-          <div className="flex items-center bg-muted rounded-full p-0.5 text-xs font-semibold ml-3">
+          {/* Role toggle — only when user has opted in */}
+          {profile?.allowRoleSwitching !== false && <div className="flex items-center bg-muted rounded-full p-0.5 text-xs font-semibold ml-3">
             <button
               disabled
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-background text-foreground shadow-sm cursor-default"
@@ -101,7 +101,7 @@ export function CustomerDashboard() {
               {isSwitching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Truck className="w-3 h-3" />}
               Driver
             </button>
-          </div>
+          </div>}
 
           <div className="flex items-center gap-2">
             {location.isLocating ? (
