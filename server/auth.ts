@@ -3,7 +3,7 @@ import connectPg from "connect-pg-simple";
 import type { Express, RequestHandler } from "express";
 import { db } from "./db";
 import { users, otpCodes } from "@shared/models/auth";
-import { eq, and, gt } from "drizzle-orm";
+import { eq, and, gt, isNull } from "drizzle-orm";
 import { z } from "zod";
 
 declare module "express-session" {
@@ -26,7 +26,7 @@ async function sendEmailOtp(email: string, code: string): Promise<void> {
       from: "SwiftShift <noreply@swiftshift.app>",
       to: email,
       subject: "Your SwiftShift verification code",
-      html: `<p>Your verification code is: <strong>${code}</strong></p><p>This code expires in 10 minutes.</p>`,
+      html: `<p>Your SwiftShift verification code is: <strong>${code}</strong></p><p>This code expires in 10 minutes.</p>`,
     });
   } else {
     console.log(`[AUTH] Email OTP for ${email}: ${code}`);
@@ -55,6 +55,22 @@ export function getSession() {
   });
 }
 
+/** Requires phone OTP verified only — used for email 2FA endpoints */
+export const isPartiallyAuthenticated: RequestHandler = (req: any, res, next) => {
+  if (!req.session?.userId || !req.session?.phoneVerified) {
+    return res.status(401).json({ message: "Phone verification required" });
+  }
+  next();
+};
+
+/** Requires both phone AND email OTP verified — used for all app routes */
+export const isAuthenticated: RequestHandler = (req: any, res, next) => {
+  if (!req.session?.userId || !req.session?.phoneVerified || !req.session?.emailVerified) {
+    return res.status(401).json({ message: "Unauthorized" });
+  }
+  next();
+};
+
 export function setupAuth(app: Express) {
   app.set("trust proxy", 1);
   app.use(getSession());
@@ -64,6 +80,7 @@ export function setupAuth(app: Express) {
   const sendEmailSchema = z.object({ email: z.string().email("Invalid email") });
   const verifyEmailSchema = z.object({ email: z.string().email(), code: z.string().length(6) });
 
+  // Step 1 — send phone OTP (no auth required)
   app.post("/api/auth/send-otp", async (req, res) => {
     try {
       const { phone } = sendOtpSchema.parse(req.body);
@@ -81,6 +98,7 @@ export function setupAuth(app: Express) {
     }
   });
 
+  // Step 2 — verify phone OTP → partially authenticated (phone done, email pending)
   app.post("/api/auth/verify-otp", async (req, res) => {
     try {
       const { phone, code } = verifyOtpSchema.parse(req.body);
@@ -93,7 +111,7 @@ export function setupAuth(app: Express) {
             eq(otpCodes.target, phone),
             eq(otpCodes.type, "phone"),
             eq(otpCodes.code, code),
-            eq(otpCodes.used, false),
+            isNull(otpCodes.usedAt),
             gt(otpCodes.expiresAt, new Date())
           )
         )
@@ -101,21 +119,23 @@ export function setupAuth(app: Express) {
 
       if (!otpRow) return res.status(400).json({ message: "Invalid or expired code" });
 
-      await db.update(otpCodes).set({ used: true }).where(eq(otpCodes.id, otpRow.id));
+      await db.update(otpCodes).set({ usedAt: new Date() }).where(eq(otpCodes.id, otpRow.id));
 
       let [user] = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
+      const isNewUser = !user;
       if (!user) {
         [user] = await db.insert(users).values({ phone }).returning();
       }
 
       req.session.userId = user.id;
       req.session.phoneVerified = true;
+      req.session.emailVerified = false;
 
       await new Promise<void>((resolve, reject) =>
         req.session.save((err) => (err ? reject(err) : resolve()))
       );
 
-      res.json({ success: true, userId: user.id });
+      res.json({ success: true, userId: user.id, isNewUser, email: user.email ?? null });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       console.error("verify-otp error:", err);
@@ -123,13 +143,20 @@ export function setupAuth(app: Express) {
     }
   });
 
-  app.post("/api/auth/send-email-otp", isAuthenticated, async (req: any, res) => {
+  // Step 3 — send email OTP (requires phone verified)
+  app.post("/api/auth/send-email-otp", isPartiallyAuthenticated, async (req: any, res) => {
     try {
       const { email } = sendEmailSchema.parse(req.body);
       const code = generateOtp();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-      await db.insert(otpCodes).values({ target: email, code, type: "email", expiresAt });
+      await db.insert(otpCodes).values({
+        target: email,
+        code,
+        type: "email",
+        userId: req.session.userId,
+        expiresAt,
+      });
 
       await sendEmailOtp(email, code);
       res.json({ success: true });
@@ -140,7 +167,8 @@ export function setupAuth(app: Express) {
     }
   });
 
-  app.post("/api/auth/verify-email-otp", isAuthenticated, async (req: any, res) => {
+  // Step 4 — verify email OTP → fully authenticated (both factors done)
+  app.post("/api/auth/verify-email-otp", isPartiallyAuthenticated, async (req: any, res) => {
     try {
       const { email, code } = verifyEmailSchema.parse(req.body);
 
@@ -151,8 +179,9 @@ export function setupAuth(app: Express) {
           and(
             eq(otpCodes.target, email),
             eq(otpCodes.type, "email"),
+            eq(otpCodes.userId, req.session.userId),
             eq(otpCodes.code, code),
-            eq(otpCodes.used, false),
+            isNull(otpCodes.usedAt),
             gt(otpCodes.expiresAt, new Date())
           )
         )
@@ -160,8 +189,7 @@ export function setupAuth(app: Express) {
 
       if (!otpRow) return res.status(400).json({ message: "Invalid or expired code" });
 
-      await db.update(otpCodes).set({ used: true }).where(eq(otpCodes.id, otpRow.id));
-
+      await db.update(otpCodes).set({ usedAt: new Date() }).where(eq(otpCodes.id, otpRow.id));
       await db.update(users).set({ email, updatedAt: new Date() }).where(eq(users.id, req.session.userId));
 
       req.session.emailVerified = true;
@@ -169,7 +197,7 @@ export function setupAuth(app: Express) {
         req.session.save((err) => (err ? reject(err) : resolve()))
       );
 
-      res.json({ success: true });
+      res.json({ success: true, userId: req.session.userId });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       console.error("verify-email-otp error:", err);
@@ -177,6 +205,7 @@ export function setupAuth(app: Express) {
     }
   });
 
+  // Get fully-authenticated user
   app.get("/api/auth/user", isAuthenticated, async (req: any, res) => {
     try {
       const [user] = await db.select().from(users).where(eq(users.id, req.session.userId)).limit(1);
@@ -196,8 +225,3 @@ export function setupAuth(app: Express) {
     });
   });
 }
-
-export const isAuthenticated: RequestHandler = (req: any, res, next) => {
-  if (!req.session?.userId) return res.status(401).json({ message: "Unauthorized" });
-  next();
-};

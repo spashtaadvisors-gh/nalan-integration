@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2, Phone, Mail, ArrowRight, CheckCircle2 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
-type Step = "phone" | "phone-otp" | "email" | "email-otp" | "done";
+type Step = "phone" | "phone-otp" | "email" | "email-otp";
 
 interface OtpLoginProps {
   onSuccess?: () => void;
@@ -54,8 +54,10 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
     if (phoneCode.length !== 6) return;
     setLoading(true);
     try {
-      await apiPost("/api/auth/verify-otp", { phone: phone.trim(), code: phoneCode });
-      await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      const data = await apiPost("/api/auth/verify-otp", { phone: phone.trim(), code: phoneCode });
+      if (data.email) {
+        setEmail(data.email);
+      }
       setStep("email");
     } catch (err: any) {
       toast({ title: "Invalid code", description: err.message, variant: "destructive" });
@@ -95,10 +97,6 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
     }
   }
 
-  function handleSkipEmail() {
-    onSuccess?.();
-  }
-
   if (step === "phone") {
     return (
       <form onSubmit={handleSendPhoneOtp} className="space-y-4">
@@ -124,8 +122,17 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             We'll send a 6-digit code to verify your number.
           </p>
         </div>
-        <Button type="submit" className="w-full" disabled={loading || !phone.trim()} data-testid="button-send-otp">
-          {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ArrowRight className="w-4 h-4 mr-2" />}
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={loading || !phone.trim()}
+          data-testid="button-send-otp"
+        >
+          {loading ? (
+            <Loader2 className="w-4 h-4 animate-spin mr-2" />
+          ) : (
+            <ArrowRight className="w-4 h-4 mr-2" />
+          )}
           Send Code
         </Button>
       </form>
@@ -140,11 +147,15 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             Verification code
           </Label>
           <p className="text-xs text-muted-foreground">
-            Code sent to <span className="font-medium text-foreground">{phone}</span>{" "}
+            Code sent to{" "}
+            <span className="font-medium text-foreground">{phone}</span>{" "}
             <button
               type="button"
               className="underline text-primary"
-              onClick={() => { setStep("phone"); setPhoneCode(""); }}
+              onClick={() => {
+                setStep("phone");
+                setPhoneCode("");
+              }}
             >
               Change
             </button>
@@ -157,14 +168,25 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             maxLength={6}
             className="text-center text-xl tracking-widest font-mono"
             value={phoneCode}
-            onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            onChange={(e) =>
+              setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+            }
             autoComplete="one-time-code"
             data-testid="input-phone-otp"
             autoFocus
           />
         </div>
-        <Button type="submit" className="w-full" disabled={loading || phoneCode.length !== 6} data-testid="button-verify-phone-otp">
-          {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CheckCircle2 className="w-4 h-4 mr-2" />}
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={loading || phoneCode.length !== 6}
+          data-testid="button-verify-phone-otp"
+        >
+          {loading ? (
+            <Loader2 className="w-4 h-4 animate-spin mr-2" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 mr-2" />
+          )}
           Verify Code
         </Button>
       </form>
@@ -172,11 +194,12 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
   }
 
   if (step === "email") {
+    const isReturningUser = !!email;
     return (
       <form onSubmit={handleSendEmailOtp} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="otp-email" className="text-sm font-medium">
-            Email address <span className="text-muted-foreground font-normal">(optional)</span>
+            Email address
           </Label>
           <div className="relative">
             <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
@@ -189,27 +212,28 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
               onChange={(e) => setEmail(e.target.value)}
               autoComplete="email"
               data-testid="input-email"
+              required
             />
           </div>
           <p className="text-xs text-muted-foreground">
-            Add an email for account recovery. You can skip this step.
+            {isReturningUser
+              ? "Confirm your email to complete sign-in."
+              : "Required to complete sign-in and recover your account."}
           </p>
         </div>
-        <div className="flex gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            className="flex-1"
-            onClick={handleSkipEmail}
-            data-testid="button-skip-email"
-          >
-            Skip for now
-          </Button>
-          <Button type="submit" className="flex-1" disabled={loading || !email.trim()} data-testid="button-send-email-otp">
-            {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Mail className="w-4 h-4 mr-2" />}
-            Add Email
-          </Button>
-        </div>
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={loading || !email.trim()}
+          data-testid="button-send-email-otp"
+        >
+          {loading ? (
+            <Loader2 className="w-4 h-4 animate-spin mr-2" />
+          ) : (
+            <Mail className="w-4 h-4 mr-2" />
+          )}
+          Send Email Code
+        </Button>
       </form>
     );
   }
@@ -222,11 +246,15 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             Email verification code
           </Label>
           <p className="text-xs text-muted-foreground">
-            Code sent to <span className="font-medium text-foreground">{email}</span>{" "}
+            Code sent to{" "}
+            <span className="font-medium text-foreground">{email}</span>{" "}
             <button
               type="button"
               className="underline text-primary"
-              onClick={() => { setStep("email"); setEmailCode(""); }}
+              onClick={() => {
+                setStep("email");
+                setEmailCode("");
+              }}
             >
               Change
             </button>
@@ -239,27 +267,27 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             maxLength={6}
             className="text-center text-xl tracking-widest font-mono"
             value={emailCode}
-            onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            onChange={(e) =>
+              setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+            }
             autoComplete="one-time-code"
             data-testid="input-email-otp"
             autoFocus
           />
         </div>
-        <div className="flex gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            className="flex-1"
-            onClick={handleSkipEmail}
-            data-testid="button-skip-email-verify"
-          >
-            Skip
-          </Button>
-          <Button type="submit" className="flex-1" disabled={loading || emailCode.length !== 6} data-testid="button-verify-email-otp">
-            {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CheckCircle2 className="w-4 h-4 mr-2" />}
-            Verify
-          </Button>
-        </div>
+        <Button
+          type="submit"
+          className="w-full"
+          disabled={loading || emailCode.length !== 6}
+          data-testid="button-verify-email-otp"
+        >
+          {loading ? (
+            <Loader2 className="w-4 h-4 animate-spin mr-2" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 mr-2" />
+          )}
+          Verify &amp; Sign In
+        </Button>
       </form>
     );
   }

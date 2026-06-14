@@ -27,8 +27,9 @@ export const otpCodes = pgTable("otp_codes", {
   target: varchar("target").notNull(),
   code: varchar("code", { length: 6 }).notNull(),
   type: text("type", { enum: ["phone", "email"] }).notNull(),
+  userId: varchar("user_id"),
   expiresAt: timestamp("expires_at").notNull(),
-  used: boolean("used").default(false).notNull(),
+  usedAt: timestamp("used_at"),
 });
 
 export type UpsertUser = typeof users.$inferInsert;
