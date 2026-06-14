@@ -71,49 +71,8 @@ export default function Landing() {
               Connect with local drivers instantly. Whether you need to send a package across town or earn money on deliveries, SwiftShift has you covered.
             </p>
 
-            {/* Two distinct CTAs */}
-            <div className="grid sm:grid-cols-2 gap-4 pt-2">
-              <div
-                className="group relative flex flex-col gap-3 p-5 rounded-2xl border-2 border-border hover:border-primary/50 bg-background cursor-pointer transition-all hover:shadow-lg"
-                onClick={() => window.location.href = "/api/login"}
-                data-testid="cta-send-package"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="h-10 w-10 bg-blue-100 rounded-xl flex items-center justify-center text-blue-600">
-                    <MapPin className="w-5 h-5" />
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-base">Send a Package</h3>
-                  <p className="text-sm text-muted-foreground mt-0.5">Post a delivery, track in real-time</p>
-                </div>
-                <div className="flex items-center gap-2 mt-1">
-                  <SiGoogle className="w-3.5 h-3.5 text-[#4285F4]" />
-                  <span className="text-xs text-muted-foreground">Sign in with Google to start</span>
-                </div>
-              </div>
-
-              <div
-                className="group relative flex flex-col gap-3 p-5 rounded-2xl border-2 border-border hover:border-primary/50 bg-background cursor-pointer transition-all hover:shadow-lg"
-                onClick={() => window.location.href = "/api/login"}
-                data-testid="cta-become-driver"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="h-10 w-10 bg-purple-100 rounded-xl flex items-center justify-center text-purple-600">
-                    <Truck className="w-5 h-5" />
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-muted-foreground group-hover:text-primary transition-colors" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-base">Become a Driver</h3>
-                  <p className="text-sm text-muted-foreground mt-0.5">Pick up jobs nearby and earn</p>
-                </div>
-                <div className="flex items-center gap-2 mt-1">
-                  <SiGoogle className="w-3.5 h-3.5 text-[#4285F4]" />
-                  <span className="text-xs text-muted-foreground">Sign in with Google to start</span>
-                </div>
-              </div>
+            <div className="pt-2">
+              <GoogleSignInButton label="Get started with Google" className="text-base px-8 py-6 h-auto" />
             </div>
 
             <div className="flex items-center gap-6 text-sm text-muted-foreground">
