@@ -1,14 +1,14 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useDeliveries, useUpdateDelivery, useClaimDelivery } from "@/hooks/use-deliveries";
-import { useProfile, useUpdateProfile } from "@/hooks/use-profiles";
+import { useProfile, useUpdateProfile, useSwitchRole } from "@/hooks/use-profiles";
 import { useWatchLocation } from "@/hooks/use-location";
 import { DeliveryCard } from "@/components/DeliveryCard";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff, ChevronDown, SlidersHorizontal, X, TrendingUp, DollarSign } from "lucide-react";
+import { LogOut, RefreshCw, Navigation, Loader2, Power, PowerOff, ChevronDown, SlidersHorizontal, X, TrendingUp, DollarSign, Package, Truck } from "lucide-react";
 import { MapContainer, TileLayer, Marker, Popup, useMap } from "react-leaflet";
 import L from "leaflet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -48,6 +48,7 @@ export function DriverDashboard() {
   const location = useWatchLocation();
   const { data: profile } = useProfile();
   const { mutate: updateProfile, isPending: isTogglingAvailability } = useUpdateProfile();
+  const { mutate: switchRole, isPending: isSwitching } = useSwitchRole();
   const [profileOpen, setProfileOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -147,6 +148,26 @@ export function DriverDashboard() {
             <Button variant="outline" size="sm" onClick={() => refetch()} data-testid="button-refresh">
               <RefreshCw className="w-3 h-3 mr-2" /> Refresh
             </Button>
+
+            {/* Role toggle */}
+            <div className="flex items-center bg-muted rounded-full p-0.5 text-xs font-semibold">
+              <button
+                onClick={() => switchRole("customer")}
+                disabled={isSwitching}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                data-testid="role-toggle-customer"
+              >
+                {isSwitching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Package className="w-3 h-3" />}
+                Customer
+              </button>
+              <button
+                disabled
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-background text-foreground shadow-sm cursor-default"
+                data-testid="role-toggle-driver-active"
+              >
+                <Truck className="w-3 h-3" /> Driver
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">

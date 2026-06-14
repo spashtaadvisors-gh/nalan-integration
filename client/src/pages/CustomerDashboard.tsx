@@ -1,13 +1,13 @@
 import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/hooks/use-auth";
-import { useProfile } from "@/hooks/use-profiles";
+import { useProfile, useSwitchRole } from "@/hooks/use-profiles";
 import { useDeliveries } from "@/hooks/use-deliveries";
 import { useCurrentLocation } from "@/hooks/use-location";
 import { DeliveryCard } from "@/components/DeliveryCard";
 import { CreateDeliveryDialog } from "@/components/CreateDeliveryDialog";
 import { ProfileSheet } from "@/components/ProfileSheet";
 import { Button } from "@/components/ui/button";
-import { LogOut, Package, LocateFixed, Loader2, ChevronDown } from "lucide-react";
+import { LogOut, Package, Truck, LocateFixed, Loader2, ChevronDown } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 
@@ -24,6 +24,7 @@ export function CustomerDashboard() {
   const { data: deliveries, isLoading } = useDeliveries({ role: "customer" });
   const location = useCurrentLocation();
   const [profileOpen, setProfileOpen] = useState(false);
+  const { mutate: switchRole, isPending: isSwitching } = useSwitchRole();
 
   // Track delivery statuses to detect changes and fire toasts
   const prevStatusMapRef = useRef<Record<number, string>>({});
@@ -81,6 +82,26 @@ export function CustomerDashboard() {
             </div>
             My Deliveries
           </h1>
+
+          {/* Role toggle */}
+          <div className="flex items-center bg-muted rounded-full p-0.5 text-xs font-semibold ml-3">
+            <button
+              disabled
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-background text-foreground shadow-sm cursor-default"
+              data-testid="role-toggle-customer-active"
+            >
+              <Package className="w-3 h-3" /> Customer
+            </button>
+            <button
+              onClick={() => switchRole("driver")}
+              disabled={isSwitching}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+              data-testid="role-toggle-driver"
+            >
+              {isSwitching ? <Loader2 className="w-3 h-3 animate-spin" /> : <Truck className="w-3 h-3" />}
+              Driver
+            </button>
+          </div>
 
           <div className="flex items-center gap-2">
             {location.isLocating ? (
