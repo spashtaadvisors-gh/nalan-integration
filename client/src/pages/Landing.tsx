@@ -1,26 +1,13 @@
+import { useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Redirect } from "wouter";
-import { Truck, MapPin, Shield, Clock, ArrowRight } from "lucide-react";
-import { SiGoogle } from "react-icons/si";
-
-function GoogleSignInButton({ label = "Continue with Google", className = "" }: { label?: string; className?: string }) {
-  return (
-    <Button
-      size="lg"
-      variant="outline"
-      className={`gap-3 bg-white hover:bg-gray-50 text-gray-800 border-gray-300 hover:border-gray-400 shadow-sm font-medium ${className}`}
-      onClick={() => window.location.href = "/api/login"}
-      data-testid="button-google-signin"
-    >
-      <SiGoogle className="w-4 h-4 text-[#4285F4]" />
-      {label}
-    </Button>
-  );
-}
+import { Truck, MapPin, Shield, Clock, Phone, X } from "lucide-react";
+import { OtpLogin } from "@/components/OtpLogin";
 
 export default function Landing() {
   const { user, isLoading } = useAuth();
+  const [showLogin, setShowLogin] = useState(false);
 
   if (isLoading) {
     return (
@@ -49,7 +36,16 @@ export default function Landing() {
             SwiftShift
           </div>
           <div className="flex items-center gap-3">
-            <GoogleSignInButton label="Sign in with Google" className="h-9 text-sm px-4" />
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-2"
+              onClick={() => setShowLogin(true)}
+              data-testid="button-nav-signin"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              Sign in
+            </Button>
           </div>
         </div>
       </nav>
@@ -67,47 +63,65 @@ export default function Landing() {
                 simple & fast.
               </span>
             </h1>
-            <div className="grid sm:grid-cols-2 gap-4 pt-2">
-              <div className="flex flex-col gap-4 p-6 rounded-2xl border-2 border-border bg-background shadow-sm">
-                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Need a hand?</p>
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                  Skip the trip. Get items from any local store delivered to your door by a neighbor.
-                </p>
-                <Button
-                  size="lg"
-                  className="mt-auto w-full"
-                  onClick={() => window.location.href = "/api/login"}
-                  data-testid="cta-get-delivery"
-                >
-                  Get a Delivery
-                </Button>
-              </div>
 
-              <div className="flex flex-col gap-4 p-6 rounded-2xl border-2 border-primary/40 bg-primary/5 shadow-sm">
-                <p className="text-xs font-semibold uppercase tracking-widest text-primary">On the road?</p>
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                  Driving by a store? Turn your errands into $$$. Earn on trips you already make.
-                </p>
-                <Button
-                  size="lg"
-                  variant="outline"
-                  className="mt-auto w-full border-primary/40 hover:bg-primary/10"
-                  onClick={() => window.location.href = "/api/login"}
-                  data-testid="cta-start-earning"
+            {showLogin ? (
+              <div className="relative bg-card border border-border rounded-2xl p-6 shadow-sm max-w-sm">
+                <button
+                  type="button"
+                  onClick={() => setShowLogin(false)}
+                  className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
+                  data-testid="button-close-login"
                 >
-                  Start Earning
-                </Button>
+                  <X className="w-4 h-4" />
+                </button>
+                <h2 className="font-semibold mb-4">Sign in to SwiftShift</h2>
+                <OtpLogin onSuccess={() => setShowLogin(false)} />
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="grid sm:grid-cols-2 gap-4 pt-2">
+                  <div className="flex flex-col gap-4 p-6 rounded-2xl border-2 border-border bg-background shadow-sm">
+                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Need a hand?</p>
+                    <p className="text-sm text-muted-foreground leading-relaxed">
+                      Skip the trip. Get items from any local store delivered to your door by a neighbor.
+                    </p>
+                    <Button
+                      size="lg"
+                      className="mt-auto w-full"
+                      onClick={() => setShowLogin(true)}
+                      data-testid="cta-get-delivery"
+                    >
+                      Get a Delivery
+                    </Button>
+                  </div>
 
-            <div className="flex items-center gap-6 text-sm text-muted-foreground">
-              <div className="flex items-center gap-2">
-                <Shield className="w-4 h-4 text-primary" /> Verified Drivers
-              </div>
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-primary" /> Real-time Tracking
-              </div>
-            </div>
+                  <div className="flex flex-col gap-4 p-6 rounded-2xl border-2 border-primary/40 bg-primary/5 shadow-sm">
+                    <p className="text-xs font-semibold uppercase tracking-widest text-primary">On the road?</p>
+                    <p className="text-sm text-muted-foreground leading-relaxed">
+                      Driving by a store? Turn your errands into $$$. Earn on trips you already make.
+                    </p>
+                    <Button
+                      size="lg"
+                      variant="outline"
+                      className="mt-auto w-full border-primary/40 hover:bg-primary/10"
+                      onClick={() => setShowLogin(true)}
+                      data-testid="cta-start-earning"
+                    >
+                      Start Earning
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-6 text-sm text-muted-foreground">
+                  <div className="flex items-center gap-2">
+                    <Shield className="w-4 h-4 text-primary" /> Verified Drivers
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-4 h-4 text-primary" /> Real-time Tracking
+                  </div>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="relative animate-in slide-in-from-right duration-700 delay-200 hidden lg:block">
@@ -138,14 +152,19 @@ export default function Landing() {
         <div className="max-w-3xl mx-auto px-4 text-center space-y-6">
           <h2 className="text-2xl font-bold">Get started in seconds</h2>
           <p className="text-muted-foreground">
-            Sign in with your Google account — no passwords, no hassle. Choose whether you want to send packages or drive and earn after you log in.
+            Sign in with your phone number — no passwords, no email required. Choose whether you want to send packages or drive and earn after you log in.
           </p>
           <div className="flex flex-col sm:flex-row gap-3 justify-center">
-            <GoogleSignInButton label="Continue with Google" className="text-base px-8 py-6 h-auto" />
+            <Button
+              size="lg"
+              className="gap-2 text-base px-8 py-6 h-auto"
+              onClick={() => { setShowLogin(true); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+              data-testid="button-banner-signin"
+            >
+              <Phone className="w-5 h-5" />
+              Sign in with Phone
+            </Button>
           </div>
-          <p className="text-xs text-muted-foreground">
-            GitHub and other providers are also supported on the sign-in page.
-          </p>
         </div>
       </section>
 
@@ -166,8 +185,8 @@ export default function Landing() {
               },
               {
                 icon: <Shield className="w-6 h-6" />,
-                title: "Secure Sign-In",
-                desc: "Log in instantly with Google or GitHub — no new account or password needed."
+                title: "Phone Sign-In",
+                desc: "Log in instantly with your phone number — no passwords or email required."
               },
               {
                 icon: <Clock className="w-6 h-6" />,
@@ -185,9 +204,16 @@ export default function Landing() {
             ))}
           </div>
 
-          {/* Final CTA */}
           <div className="mt-16 text-center">
-            <GoogleSignInButton label="Sign in with Google to get started" className="text-base px-8 py-6 h-auto" />
+            <Button
+              size="lg"
+              className="gap-2 text-base px-8 py-6 h-auto"
+              onClick={() => { setShowLogin(true); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+              data-testid="button-features-signin"
+            >
+              <Phone className="w-5 h-5" />
+              Sign in to get started
+            </Button>
           </div>
         </div>
       </section>

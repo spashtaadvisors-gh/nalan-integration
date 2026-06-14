@@ -1,0 +1,268 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Loader2, Phone, Mail, ArrowRight, CheckCircle2 } from "lucide-react";
+import { useToast } from "@/hooks/use-toast";
+
+type Step = "phone" | "phone-otp" | "email" | "email-otp" | "done";
+
+interface OtpLoginProps {
+  onSuccess?: () => void;
+}
+
+export function OtpLogin({ onSuccess }: OtpLoginProps) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+
+  const [step, setStep] = useState<Step>("phone");
+  const [phone, setPhone] = useState("");
+  const [phoneCode, setPhoneCode] = useState("");
+  const [email, setEmail] = useState("");
+  const [emailCode, setEmailCode] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  async function apiPost(path: string, body: object) {
+    const res = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.message ?? "Request failed");
+    return data;
+  }
+
+  async function handleSendPhoneOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!phone.trim()) return;
+    setLoading(true);
+    try {
+      await apiPost("/api/auth/send-otp", { phone: phone.trim() });
+      setStep("phone-otp");
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyPhoneOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (phoneCode.length !== 6) return;
+    setLoading(true);
+    try {
+      await apiPost("/api/auth/verify-otp", { phone: phone.trim(), code: phoneCode });
+      await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      setStep("email");
+    } catch (err: any) {
+      toast({ title: "Invalid code", description: err.message, variant: "destructive" });
+      setPhoneCode("");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleSendEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!email.trim()) return;
+    setLoading(true);
+    try {
+      await apiPost("/api/auth/send-email-otp", { email: email.trim() });
+      setStep("email-otp");
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleVerifyEmailOtp(e: React.FormEvent) {
+    e.preventDefault();
+    if (emailCode.length !== 6) return;
+    setLoading(true);
+    try {
+      await apiPost("/api/auth/verify-email-otp", { email: email.trim(), code: emailCode });
+      await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
+      onSuccess?.();
+    } catch (err: any) {
+      toast({ title: "Invalid code", description: err.message, variant: "destructive" });
+      setEmailCode("");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function handleSkipEmail() {
+    onSuccess?.();
+  }
+
+  if (step === "phone") {
+    return (
+      <form onSubmit={handleSendPhoneOtp} className="space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="otp-phone" className="text-sm font-medium">
+            Phone number
+          </Label>
+          <div className="relative">
+            <Phone className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input
+              id="otp-phone"
+              type="tel"
+              placeholder="+1 555 000 0000"
+              className="pl-9"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              autoComplete="tel"
+              data-testid="input-phone"
+              required
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            We'll send a 6-digit code to verify your number.
+          </p>
+        </div>
+        <Button type="submit" className="w-full" disabled={loading || !phone.trim()} data-testid="button-send-otp">
+          {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <ArrowRight className="w-4 h-4 mr-2" />}
+          Send Code
+        </Button>
+      </form>
+    );
+  }
+
+  if (step === "phone-otp") {
+    return (
+      <form onSubmit={handleVerifyPhoneOtp} className="space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="otp-phone-code" className="text-sm font-medium">
+            Verification code
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            Code sent to <span className="font-medium text-foreground">{phone}</span>{" "}
+            <button
+              type="button"
+              className="underline text-primary"
+              onClick={() => { setStep("phone"); setPhoneCode(""); }}
+            >
+              Change
+            </button>
+          </p>
+          <Input
+            id="otp-phone-code"
+            type="text"
+            inputMode="numeric"
+            placeholder="123456"
+            maxLength={6}
+            className="text-center text-xl tracking-widest font-mono"
+            value={phoneCode}
+            onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            autoComplete="one-time-code"
+            data-testid="input-phone-otp"
+            autoFocus
+          />
+        </div>
+        <Button type="submit" className="w-full" disabled={loading || phoneCode.length !== 6} data-testid="button-verify-phone-otp">
+          {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CheckCircle2 className="w-4 h-4 mr-2" />}
+          Verify Code
+        </Button>
+      </form>
+    );
+  }
+
+  if (step === "email") {
+    return (
+      <form onSubmit={handleSendEmailOtp} className="space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="otp-email" className="text-sm font-medium">
+            Email address <span className="text-muted-foreground font-normal">(optional)</span>
+          </Label>
+          <div className="relative">
+            <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input
+              id="otp-email"
+              type="email"
+              placeholder="you@example.com"
+              className="pl-9"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
+              data-testid="input-email"
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Add an email for account recovery. You can skip this step.
+          </p>
+        </div>
+        <div className="flex gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            className="flex-1"
+            onClick={handleSkipEmail}
+            data-testid="button-skip-email"
+          >
+            Skip for now
+          </Button>
+          <Button type="submit" className="flex-1" disabled={loading || !email.trim()} data-testid="button-send-email-otp">
+            {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Mail className="w-4 h-4 mr-2" />}
+            Add Email
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
+  if (step === "email-otp") {
+    return (
+      <form onSubmit={handleVerifyEmailOtp} className="space-y-4">
+        <div className="space-y-2">
+          <Label htmlFor="otp-email-code" className="text-sm font-medium">
+            Email verification code
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            Code sent to <span className="font-medium text-foreground">{email}</span>{" "}
+            <button
+              type="button"
+              className="underline text-primary"
+              onClick={() => { setStep("email"); setEmailCode(""); }}
+            >
+              Change
+            </button>
+          </p>
+          <Input
+            id="otp-email-code"
+            type="text"
+            inputMode="numeric"
+            placeholder="123456"
+            maxLength={6}
+            className="text-center text-xl tracking-widest font-mono"
+            value={emailCode}
+            onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            autoComplete="one-time-code"
+            data-testid="input-email-otp"
+            autoFocus
+          />
+        </div>
+        <div className="flex gap-3">
+          <Button
+            type="button"
+            variant="outline"
+            className="flex-1"
+            onClick={handleSkipEmail}
+            data-testid="button-skip-email-verify"
+          >
+            Skip
+          </Button>
+          <Button type="submit" className="flex-1" disabled={loading || emailCode.length !== 6} data-testid="button-verify-email-otp">
+            {loading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <CheckCircle2 className="w-4 h-4 mr-2" />}
+            Verify
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
+  return null;
+}
