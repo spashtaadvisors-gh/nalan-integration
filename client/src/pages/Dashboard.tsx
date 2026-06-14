@@ -21,7 +21,7 @@ export default function Dashboard() {
 
   if (!user) return <Redirect to="/" />;
 
-  if (!profile) return <OnboardingWizard />;
+  if (!profile || !profile.displayName) return <OnboardingWizard />;
 
   if (profile.role === "admin") return <AdminDashboard />;
   if (profile.role === "driver") return <DriverDashboard />;
