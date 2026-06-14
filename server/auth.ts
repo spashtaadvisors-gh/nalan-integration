@@ -43,7 +43,7 @@ export function getSession() {
     tableName: "sessions",
   });
   return session({
-    secret: process.env.SESSION_SECRET ?? "swiftshift-dev-secret",
+    secret: process.env.SESSION_SECRET!,
     store: sessionStore,
     resave: false,
     saveUninitialized: false,
@@ -132,7 +132,7 @@ export function setupAuth(app: Express) {
       req.session.emailVerified = false;
 
       await new Promise<void>((resolve, reject) =>
-        req.session.save((err) => (err ? reject(err) : resolve()))
+        req.session.save((err: any) => (err ? reject(err) : resolve()))
       );
 
       res.json({ success: true, userId: user.id, isNewUser, email: user.email ?? null });
@@ -194,10 +194,10 @@ export function setupAuth(app: Express) {
 
       req.session.emailVerified = true;
       await new Promise<void>((resolve, reject) =>
-        req.session.save((err) => (err ? reject(err) : resolve()))
+        req.session.save((err: any) => (err ? reject(err) : resolve()))
       );
 
-      res.json({ success: true, userId: req.session.userId });
+      res.json({ success: true, userId: req.session.userId, isNewUser: !otpRow.userId });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
       console.error("verify-email-otp error:", err);
