@@ -59,8 +59,8 @@ async function upsertUser(claims: any) {
   await authStorage.upsertUser({
     id: claims["sub"],
     email: claims["email"],
-    firstName: claims["first_name"],
-    lastName: claims["last_name"],
+    firstName: claims["given_name"] ?? null,
+    lastName: claims["family_name"] ?? null,
     profileImageUrl: claims["profile_image_url"],
   });
 }
