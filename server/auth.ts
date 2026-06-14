@@ -63,7 +63,7 @@ export const isPartiallyAuthenticated: RequestHandler = (req: any, res, next) =>
   next();
 };
 
-/** Requires both phone AND email OTP verified — used for all app routes */
+/** Requires BOTH phone AND email OTP verified — used for all app routes */
 export const isAuthenticated: RequestHandler = (req: any, res, next) => {
   if (!req.session?.userId || !req.session?.phoneVerified || !req.session?.emailVerified) {
     return res.status(401).json({ message: "Unauthorized" });
@@ -75,15 +75,15 @@ export function setupAuth(app: Express) {
   app.set("trust proxy", 1);
   app.use(getSession());
 
-  const sendOtpSchema = z.object({ phone: z.string().min(7, "Invalid phone number") });
-  const verifyOtpSchema = z.object({ phone: z.string(), code: z.string().length(6) });
-  const sendEmailSchema = z.object({ email: z.string().email("Invalid email") });
-  const verifyEmailSchema = z.object({ email: z.string().email(), code: z.string().length(6) });
+  const sendPhoneOtpSchema = z.object({ phone: z.string().min(7, "Invalid phone number") });
+  const verifyPhoneOtpSchema = z.object({ phone: z.string(), code: z.string().length(6) });
+  const sendEmailOtpSchema = z.object({ email: z.string().email("Invalid email") });
+  const verifyEmailOtpSchema = z.object({ email: z.string().email(), code: z.string().length(6) });
 
-  // Step 1 — send phone OTP (no auth required)
-  app.post("/api/auth/send-otp", async (req, res) => {
+  // Step 1 — send phone OTP (unauthenticated)
+  app.post("/api/auth/send-phone-otp", async (req, res) => {
     try {
-      const { phone } = sendOtpSchema.parse(req.body);
+      const { phone } = sendPhoneOtpSchema.parse(req.body);
       const code = generateOtp();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -93,15 +93,15 @@ export function setupAuth(app: Express) {
       res.json({ success: true });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
-      console.error("send-otp error:", err);
+      console.error("send-phone-otp error:", err);
       res.status(500).json({ message: "Failed to send OTP" });
     }
   });
 
   // Step 2 — verify phone OTP → partially authenticated (phone done, email pending)
-  app.post("/api/auth/verify-otp", async (req, res) => {
+  app.post("/api/auth/verify-phone-otp", async (req, res) => {
     try {
-      const { phone, code } = verifyOtpSchema.parse(req.body);
+      const { phone, code } = verifyPhoneOtpSchema.parse(req.body);
 
       const [otpRow] = await db
         .select()
@@ -138,7 +138,7 @@ export function setupAuth(app: Express) {
       res.json({ success: true, userId: user.id, isNewUser, email: user.email ?? null });
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
-      console.error("verify-otp error:", err);
+      console.error("verify-phone-otp error:", err);
       res.status(500).json({ message: "Verification failed" });
     }
   });
@@ -146,7 +146,7 @@ export function setupAuth(app: Express) {
   // Step 3 — send email OTP (requires phone verified)
   app.post("/api/auth/send-email-otp", isPartiallyAuthenticated, async (req: any, res) => {
     try {
-      const { email } = sendEmailSchema.parse(req.body);
+      const { email } = sendEmailOtpSchema.parse(req.body);
       const code = generateOtp();
       const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
@@ -170,7 +170,7 @@ export function setupAuth(app: Express) {
   // Step 4 — verify email OTP → fully authenticated (both factors done)
   app.post("/api/auth/verify-email-otp", isPartiallyAuthenticated, async (req: any, res) => {
     try {
-      const { email, code } = verifyEmailSchema.parse(req.body);
+      const { email, code } = verifyEmailOtpSchema.parse(req.body);
 
       const [otpRow] = await db
         .select()

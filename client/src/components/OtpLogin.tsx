@@ -1,12 +1,37 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, Phone, Mail, ArrowRight, CheckCircle2 } from "lucide-react";
+import { Loader2, Phone, Mail, ArrowRight, CheckCircle2, RotateCcw } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 type Step = "phone" | "phone-otp" | "email" | "email-otp";
+
+const RESEND_COOLDOWN = 60;
+
+function useResendTimer() {
+  const [countdown, setCountdown] = useState(0);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  function start() {
+    setCountdown(RESEND_COOLDOWN);
+    if (intervalRef.current) clearInterval(intervalRef.current);
+    intervalRef.current = setInterval(() => {
+      setCountdown((c) => {
+        if (c <= 1) {
+          clearInterval(intervalRef.current!);
+          return 0;
+        }
+        return c - 1;
+      });
+    }, 1000);
+  }
+
+  useEffect(() => () => { if (intervalRef.current) clearInterval(intervalRef.current); }, []);
+
+  return { countdown, start };
+}
 
 interface OtpLoginProps {
   onSuccess?: () => void;
@@ -22,6 +47,9 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
   const [email, setEmail] = useState("");
   const [emailCode, setEmailCode] = useState("");
   const [loading, setLoading] = useState(false);
+
+  const phoneTimer = useResendTimer();
+  const emailTimer = useResendTimer();
 
   async function apiPost(path: string, body: object) {
     const res = await fetch(path, {
@@ -40,8 +68,24 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
     if (!phone.trim()) return;
     setLoading(true);
     try {
-      await apiPost("/api/auth/send-otp", { phone: phone.trim() });
+      await apiPost("/api/auth/send-phone-otp", { phone: phone.trim() });
+      phoneTimer.start();
       setStep("phone-otp");
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendPhoneOtp() {
+    if (phoneTimer.countdown > 0) return;
+    setLoading(true);
+    try {
+      await apiPost("/api/auth/send-phone-otp", { phone: phone.trim() });
+      phoneTimer.start();
+      setPhoneCode("");
+      toast({ title: "Code resent", description: `New code sent to ${phone}` });
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
@@ -54,7 +98,7 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
     if (phoneCode.length !== 6) return;
     setLoading(true);
     try {
-      const data = await apiPost("/api/auth/verify-otp", { phone: phone.trim(), code: phoneCode });
+      const data = await apiPost("/api/auth/verify-phone-otp", { phone: phone.trim(), code: phoneCode });
       if (data.email) {
         setEmail(data.email);
       }
@@ -73,7 +117,23 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
     setLoading(true);
     try {
       await apiPost("/api/auth/send-email-otp", { email: email.trim() });
+      emailTimer.start();
       setStep("email-otp");
+    } catch (err: any) {
+      toast({ title: "Error", description: err.message, variant: "destructive" });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleResendEmailOtp() {
+    if (emailTimer.countdown > 0) return;
+    setLoading(true);
+    try {
+      await apiPost("/api/auth/send-email-otp", { email: email.trim() });
+      emailTimer.start();
+      setEmailCode("");
+      toast({ title: "Code resent", description: `New code sent to ${email}` });
     } catch (err: any) {
       toast({ title: "Error", description: err.message, variant: "destructive" });
     } finally {
@@ -126,7 +186,7 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
           type="submit"
           className="w-full"
           disabled={loading || !phone.trim()}
-          data-testid="button-send-otp"
+          data-testid="button-send-phone-otp"
         >
           {loading ? (
             <Loader2 className="w-4 h-4 animate-spin mr-2" />
@@ -152,10 +212,7 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             <button
               type="button"
               className="underline text-primary"
-              onClick={() => {
-                setStep("phone");
-                setPhoneCode("");
-              }}
+              onClick={() => { setStep("phone"); setPhoneCode(""); }}
             >
               Change
             </button>
@@ -168,9 +225,7 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             maxLength={6}
             className="text-center text-xl tracking-widest font-mono"
             value={phoneCode}
-            onChange={(e) =>
-              setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-            }
+            onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
             autoComplete="one-time-code"
             data-testid="input-phone-otp"
             autoFocus
@@ -189,6 +244,24 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
           )}
           Verify Code
         </Button>
+        <div className="text-center">
+          {phoneTimer.countdown > 0 ? (
+            <span className="text-xs text-muted-foreground">
+              Resend in {phoneTimer.countdown}s
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="text-xs text-primary underline flex items-center gap-1 mx-auto"
+              onClick={handleResendPhoneOtp}
+              disabled={loading}
+              data-testid="button-resend-phone-otp"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Resend code
+            </button>
+          )}
+        </div>
       </form>
     );
   }
@@ -251,10 +324,7 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             <button
               type="button"
               className="underline text-primary"
-              onClick={() => {
-                setStep("email");
-                setEmailCode("");
-              }}
+              onClick={() => { setStep("email"); setEmailCode(""); }}
             >
               Change
             </button>
@@ -267,9 +337,7 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
             maxLength={6}
             className="text-center text-xl tracking-widest font-mono"
             value={emailCode}
-            onChange={(e) =>
-              setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-            }
+            onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
             autoComplete="one-time-code"
             data-testid="input-email-otp"
             autoFocus
@@ -288,6 +356,24 @@ export function OtpLogin({ onSuccess }: OtpLoginProps) {
           )}
           Verify &amp; Sign In
         </Button>
+        <div className="text-center">
+          {emailTimer.countdown > 0 ? (
+            <span className="text-xs text-muted-foreground">
+              Resend in {emailTimer.countdown}s
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="text-xs text-primary underline flex items-center gap-1 mx-auto"
+              onClick={handleResendEmailOtp}
+              disabled={loading}
+              data-testid="button-resend-email-otp"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Resend code
+            </button>
+          )}
+        </div>
       </form>
     );
   }

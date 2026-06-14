@@ -5,13 +5,10 @@ import { api } from "@shared/routes";
 import { setupAuth, isAuthenticated } from "./auth";
 import { z } from "zod";
 
-function requireAuth(req: any, res: any, next: any) {
-  if (!req.session?.userId) return res.status(401).json({ message: "Unauthorized" });
-  next();
-}
-
 async function requireAdmin(req: any, res: any, next: any) {
-  if (!req.session?.userId) return res.status(401).json({ message: "Unauthorized" });
+  if (!req.session?.userId || !req.session?.phoneVerified || !req.session?.emailVerified) {
+    return res.status(401).json({ message: "Unauthorized" });
+  }
   const profile = await storage.getProfile(req.session.userId);
   if (!profile || profile.role !== "admin") return res.status(403).json({ message: "Forbidden" });
   next();
@@ -20,13 +17,13 @@ async function requireAdmin(req: any, res: any, next: any) {
 export async function registerRoutes(httpServer: Server, app: Express): Promise<Server> {
   setupAuth(app);
 
-  app.get(api.profiles.get.path, requireAuth, async (req: any, res) => {
+  app.get(api.profiles.get.path, isAuthenticated, async (req: any, res) => {
     const profile = await storage.getProfile(req.session.userId);
     if (!profile) return res.status(404).json({ message: "Profile not found" });
     res.json(profile);
   });
 
-  app.put(api.profiles.update.path, requireAuth, async (req: any, res) => {
+  app.put(api.profiles.update.path, isAuthenticated, async (req: any, res) => {
     try {
       const input = api.profiles.update.input.parse(req.body);
       const userId = req.session.userId;
@@ -40,7 +37,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.get(api.deliveries.list.path, requireAuth, async (req: any, res) => {
+  app.get(api.deliveries.list.path, isAuthenticated, async (req: any, res) => {
     const userId = req.session.userId;
     const profile = await storage.getProfile(userId);
     if (!profile) return res.status(403).json({ message: "Profile setup required" });
@@ -51,13 +48,13 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json([...(await storage.getUserDeliveries(userId, "driver")), ...(await storage.getAvailableDeliveries())]);
   });
 
-  app.get(api.deliveries.get.path, requireAuth, async (req, res) => {
+  app.get(api.deliveries.get.path, isAuthenticated, async (req, res) => {
     const delivery = await storage.getDelivery(Number(req.params.id));
     if (!delivery) return res.status(404).json({ message: "Delivery not found" });
     res.json(delivery);
   });
 
-  app.post(api.deliveries.create.path, requireAuth, async (req: any, res) => {
+  app.post(api.deliveries.create.path, isAuthenticated, async (req: any, res) => {
     try {
       const input = api.deliveries.create.input.parse(req.body);
       const delivery = await storage.createDelivery({ ...input, customerId: req.session.userId, status: "pending" } as any);
@@ -68,7 +65,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.patch(api.deliveries.update.path, requireAuth, async (req, res) => {
+  app.patch(api.deliveries.update.path, isAuthenticated, async (req, res) => {
     try {
       const input = api.deliveries.update.input.parse(req.body);
       const delivery = await storage.updateDelivery(Number(req.params.id), input);
@@ -79,7 +76,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.delete("/api/deliveries/:id", requireAuth, async (req: any, res) => {
+  app.delete("/api/deliveries/:id", isAuthenticated, async (req: any, res) => {
     const id = Number(req.params.id);
     const userId = req.session.userId;
     const delivery = await storage.getDelivery(id);
@@ -90,7 +87,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.status(204).send();
   });
 
-  app.post("/api/deliveries/:id/claim", requireAuth, async (req: any, res) => {
+  app.post("/api/deliveries/:id/claim", isAuthenticated, async (req: any, res) => {
     const id = Number(req.params.id);
     const driverId = req.session.userId;
     const profile = await storage.getProfile(driverId);
@@ -103,7 +100,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(claimed);
   });
 
-  app.post("/api/profiles/me/switch-role", requireAuth, async (req: any, res) => {
+  app.post("/api/profiles/me/switch-role", isAuthenticated, async (req: any, res) => {
     const schema = z.object({ role: z.enum(["customer", "driver"]) });
     try {
       const { role } = schema.parse(req.body);
@@ -120,7 +117,7 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     }
   });
 
-  app.post("/api/admin/claim", requireAuth, async (req: any, res) => {
+  app.post("/api/admin/claim", isAuthenticated, async (req: any, res) => {
     const exists = await storage.adminExists();
     if (exists) return res.status(403).json({ message: "An admin already exists. Contact your admin to be promoted." });
     const userId = req.session.userId;
