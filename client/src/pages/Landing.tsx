@@ -67,12 +67,37 @@ export default function Landing() {
                 simple & fast.
               </span>
             </h1>
-            <p className="text-xl text-muted-foreground max-w-lg leading-relaxed">
-              Driving by a store? Turn your errands to $$
-            </p>
+            <div className="grid sm:grid-cols-2 gap-4 pt-2">
+              <div className="flex flex-col gap-4 p-6 rounded-2xl border-2 border-border bg-background shadow-sm">
+                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Need a hand?</p>
+                <p className="text-sm text-muted-foreground leading-relaxed">
+                  Skip the trip. Get items from any local store delivered to your door by a neighbor.
+                </p>
+                <Button
+                  size="lg"
+                  className="mt-auto w-full"
+                  onClick={() => window.location.href = "/api/login"}
+                  data-testid="cta-get-delivery"
+                >
+                  Get a Delivery
+                </Button>
+              </div>
 
-            <div className="pt-2">
-              <GoogleSignInButton label="Get started with Google" className="text-base px-8 py-6 h-auto" />
+              <div className="flex flex-col gap-4 p-6 rounded-2xl border-2 border-primary/40 bg-primary/5 shadow-sm">
+                <p className="text-xs font-semibold uppercase tracking-widest text-primary">On the road?</p>
+                <p className="text-sm text-muted-foreground leading-relaxed">
+                  Driving by a store? Turn your errands into $$$. Earn on trips you already make.
+                </p>
+                <Button
+                  size="lg"
+                  variant="outline"
+                  className="mt-auto w-full border-primary/40 hover:bg-primary/10"
+                  onClick={() => window.location.href = "/api/login"}
+                  data-testid="cta-start-earning"
+                >
+                  Start Earning
+                </Button>
+              </div>
             </div>
 
             <div className="flex items-center gap-6 text-sm text-muted-foreground">
