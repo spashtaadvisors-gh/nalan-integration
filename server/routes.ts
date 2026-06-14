@@ -105,6 +105,23 @@ export async function registerRoutes(httpServer: Server, app: Express): Promise<
     res.json(claimed);
   });
 
+  app.post("/api/profiles/me/switch-role", requireAuth, async (req: any, res) => {
+    const schema = z.object({ role: z.enum(["customer", "driver"]) });
+    try {
+      const { role } = schema.parse(req.body);
+      const userId = req.user.claims.sub;
+      const profile = await storage.getProfile(userId);
+      if (!profile) return res.status(404).json({ message: "Profile not found" });
+      if (profile.role === "admin") return res.status(403).json({ message: "Admins cannot switch roles this way" });
+      if (profile.role === role) return res.status(400).json({ message: "Already in that role" });
+      const updated = await storage.updateProfile(userId, { role });
+      res.json(updated);
+    } catch (err) {
+      if (err instanceof z.ZodError) return res.status(400).json({ message: err.errors[0].message });
+      throw err;
+    }
+  });
+
   app.post("/api/admin/claim", requireAuth, async (req: any, res) => {
     const exists = await storage.adminExists();
     if (exists) return res.status(403).json({ message: "An admin already exists. Contact your admin to be promoted." });
