@@ -17,7 +17,8 @@ import { AddressAutocomplete } from "./AddressAutocomplete";
 import { useProfile, useUpdateProfile } from "@/hooks/use-profiles";
 import { useAuth } from "@/hooks/use-auth";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, User, Phone, MapPin, Shield, Radius, Weight } from "lucide-react";
+import { Switch } from "@/components/ui/switch";
+import { Loader2, User, Phone, MapPin, Shield, Radius, Weight, Power } from "lucide-react";
 
 const schema = z.object({
   displayName: z.string().min(1, "Name is required").max(80),
@@ -27,6 +28,7 @@ const schema = z.object({
   defaultAddressLng: z.number().optional(),
   serviceRadiusKm: z.number().min(0.5).max(500).optional().or(z.literal("" as any)),
   maxWeightKg: z.number().min(0.1).max(5000).optional().or(z.literal("" as any)),
+  isAvailable: z.boolean().optional(),
 });
 
 type FormValues = z.infer<typeof schema>;
@@ -65,6 +67,7 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
         defaultAddress: profile.defaultAddress ?? "",
         serviceRadiusKm: (profile as any).serviceRadiusKm ?? undefined,
         maxWeightKg: (profile as any).maxWeightKg ?? undefined,
+        isAvailable: profile.isAvailable ?? false,
       });
       if (profile.defaultAddressLat && profile.defaultAddressLng) {
         setDefaultAddressCoords([profile.defaultAddressLat, profile.defaultAddressLng]);
@@ -84,6 +87,7 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
         defaultAddressLng: values.defaultAddressLng ?? (defaultAddressCoords?.[1] ?? null),
         serviceRadiusKm: (values.serviceRadiusKm as any) === "" ? null : values.serviceRadiusKm ?? null,
         maxWeightKg: (values.maxWeightKg as any) === "" ? null : values.maxWeightKg ?? null,
+        isAvailable: values.isAvailable ?? false,
       } as any,
       {
         onSuccess: () => {
@@ -258,6 +262,22 @@ export function ProfileSheet({ open, onOpenChange }: ProfileSheetProps) {
                   )}
                 </div>
               </div>
+
+            {/* Availability toggle */}
+            <div className="flex items-center justify-between p-3 rounded-xl border border-border bg-muted/20">
+              <div className="flex items-center gap-2">
+                <Power className="w-3.5 h-3.5 text-muted-foreground" />
+                <div>
+                  <p className="text-sm font-medium">Available for jobs</p>
+                  <p className="text-xs text-muted-foreground">Toggle whether you appear available to take deliveries.</p>
+                </div>
+              </div>
+              <Switch
+                checked={form.watch("isAvailable") ?? false}
+                onCheckedChange={(v) => form.setValue("isAvailable", v)}
+                data-testid="switch-profile-available"
+              />
+            </div>
             </>
           )}
 
