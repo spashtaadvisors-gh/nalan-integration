@@ -68,7 +68,7 @@ export default function Landing() {
               </span>
             </h1>
             <p className="text-xl text-muted-foreground max-w-lg leading-relaxed">
-              Connect with local drivers instantly. Whether you need to send a package across town or earn money on deliveries, SwiftShift has you covered.
+              Driving by a store? Turn your errands to $$
             </p>
 
             <div className="pt-2">
