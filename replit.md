@@ -1,61 +1,45 @@
-# SwiftShift — Delivery App
+# [Project name]
 
-## Overview
-A full-stack location-enabled delivery platform connecting customers, drivers, and admins in real time.
+_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
 
-## Tech Stack
-- **Frontend**: React + Vite, TanStack Query, shadcn/ui, Tailwind CSS, Leaflet/OpenStreetMap, Wouter
-- **Backend**: Express.js, Drizzle ORM, Drizzle-Zod
-- **Database**: PostgreSQL (Replit managed)
-- **Auth**: Replit Auth (Log in with Replit)
-- **Geocoding**: Nominatim (OpenStreetMap) for address autocomplete
-- **Geolocation**: Browser Geolocation API (`watchPosition`) for live driver tracking
+## Run & Operate
 
-## Architecture
-- `shared/schema.ts` — Drizzle schema + Zod insert schemas for both frontend and backend
-- `shared/routes.ts` — Typed API route definitions shared across client/server
-- `server/storage.ts` — `IStorage` interface + `DatabaseStorage` class for all DB operations
-- `server/routes.ts` — Express route handlers (thin, delegate to storage)
-- `client/src/` — React SPA
+- `pnpm --filter @workspace/api-server run dev` — run the API server (port 5000)
+- `pnpm run typecheck` — full typecheck across all packages
+- `pnpm run build` — typecheck + build all packages
+- `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
+- `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
+- Required env: `DATABASE_URL` — Postgres connection string
 
-## Key Features
+## Stack
 
-### Customer Role
-- Create delivery requests with Nominatim address autocomplete and map pin picker
-- Set pickup/dropoff with optional package weight and driver instructions (notes)
-- Distance-based price estimation (auto-suggest: $3 base + $1.80/km)
-- Real-time order tracking with live driver position on embedded map
-- Status-change toast notifications when driver accepts, picks up, or delivers
-- Cancel pending deliveries (only before a driver accepts)
-- Delivery history tab
+- pnpm workspaces, Node.js 24, TypeScript 5.9
+- API: Express 5
+- DB: PostgreSQL + Drizzle ORM
+- Validation: Zod (`zod/v4`), `drizzle-zod`
+- API codegen: Orval (from OpenAPI spec)
+- Build: esbuild (CJS bundle)
 
-### Driver Role
-- Toggle availability on/off
-- See pending orders (only when available) with haversine-based distance chips
-- Location filters: pickup radius (km) + max package weight (kg)
-- Atomic delivery claiming — concurrency-safe `POST /api/deliveries/:id/claim`; race conditions show "Already taken" toast
-- Confirm pickup → confirm delivery flow
-- Live map: driver position + pickup/dropoff markers for active jobs
-- Earnings strip showing total payout (90%), completed count, active jobs
-- "My Tasks" tab split into Active / Completed sections
+## Where things live
 
-### Admin Role
-- System overview stats (total deliveries, pending/in-progress/delivered, users, drivers)
-- Hanging delivery alert with one-click bulk reconciliation (reset to pending)
-- Deliveries table with text search + status filter; per-row status change, unassign driver, delete
-- Users table with text search and inline role change (customer/driver/admin)
-- Transactions table: gross, 10% platform fee, driver payout
+_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
 
-## Database Schema
-### `profiles`
-userId, role (customer/driver/admin), isAvailable, currentLat/Lng, displayName, phone, defaultAddress + coords, serviceRadiusKm, maxWeightKg
+## Architecture decisions
 
-### `deliveries`
-customerId, driverId, pickupAddress + lat/lng, dropoffAddress + lat/lng, status (pending/assigned/picked_up/delivered), description, price (cents), weightKg, notes, createdAt
+_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
 
-## Polling
-- Customer/driver delivery lists: 5 seconds (background polling disabled)
-- Admin data: 15 seconds
+## Product
 
-## Running
-Workflow `Start application` runs `npm run dev` — serves Express backend + Vite frontend on port 5000.
+_Describe the high-level user-facing capabilities of this app once they exist._
+
+## User preferences
+
+_Populate as you build — explicit user instructions worth remembering across sessions._
+
+## Gotchas
+
+_Populate as you build — sharp edges, "always run X before Y" rules._
+
+## Pointers
+
+- See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details

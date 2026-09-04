@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "RouteRunner"
+description = "RouteRunner is a delivery marketplace for customers, drivers, and administrators to create, claim, track, and manage local deliveries."
+version = "1.0.0"
+id = "artifacts/routerunner"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 19514
+
+[services.development]
+run = "pnpm --filter @workspace/routerunner run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/routerunner", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/routerunner/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "19514"
+BASE_PATH = "/"
