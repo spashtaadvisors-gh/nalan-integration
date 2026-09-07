@@ -28,7 +28,8 @@ flowchart LR
     gateway[API gateway and authentication]
     ws[WebSocket gateway]
     delivery[Delivery service]
-    matching[Delivery matching service]
+    matching[Delivery matching service<br/>H3 candidate generation]
+    optimizer[Batch optimizer<br/>Google OR-Tools]
     ingest[Location ingestion service]
     locationdb[Location database updater]
 
@@ -59,6 +60,8 @@ flowchart LR
 
     requested --> matching
     matching -->|H3 cell lookup plus exact distance check| partnerdb
+    matching -->|candidate requests and partners| optimizer
+    optimizer -->|optimized assignments| matching
     matching -->|offers and assignment| assigned
     assigned --> delivery
     assigned --> ws
@@ -101,10 +104,61 @@ transaction. Services do not write directly to another service's tables.
   larger neighbor rings when no match is found within the current radius.
 - Apply an exact geodesic distance check after the H3 lookup; H3 cells are a
   candidate index, not the final distance decision.
-- Filter by `is_available`, partner capabilities, and any package constraints.
-- Create an offer or assign a partner using a concurrency-safe operation.
+- Filter by `is_available`, location freshness, partner capabilities, and
+  package constraints.
+- Add eligible requests and partners to a short rolling batch for the
+  Google OR-Tools optimizer.
+- Apply OR-Tools assignments using concurrency-safe database operations.
 - Publish `delivery.offer.created`, `delivery.assigned`, or
   `delivery.matching.failed`.
+
+### Batch optimization with Google OR-Tools
+
+The matching service owns the dispatch loop; OR-Tools is the optimization
+engine inside that service, not a separate source-of-truth service. A worker
+should flush a batch when either the batch window expires or the batch reaches
+its maximum size.
+
+```text
+delivery requests + fresh partner locations
+                 |
+                 v
+       H3 candidate generation
+                 |
+                 v
+       exact distance/travel-time matrix
+                 |
+                 v
+       Google OR-Tools solver
+                 |
+                 v
+       conditional assignment transaction
+                 |
+                 v
+           Kafka events
+```
+
+Start with a small rolling batch, such as 1–3 seconds, and configure a maximum
+batch size and solver time limit. The optimizer should maximize assignment
+quality while respecting:
+
+- One active request per partner, unless multi-stop dispatch is explicitly
+  enabled.
+- Partner availability and location freshness.
+- Maximum pickup radius and package/vehicle capacity.
+- Request priority and maximum customer wait time.
+- Optional delivery time windows.
+- A penalty for partner idle distance and request reassignment.
+
+Use H3 to reduce the candidate graph before invoking OR-Tools. Do not create a
+fully connected request-to-partner matrix at scale. Travel-time estimates can
+initially use straight-line distance with a configurable speed factor; replace
+them with a routing provider when measured accuracy requires it.
+
+The solver may return no assignment for a request. Leave that request pending,
+expand the H3 search tier according to policy, or route it to a fallback
+nearest-partner matcher. OR-Tools results are recommendations until committed
+by the matching service's conditional transaction.
 
 **H3 matching algorithm**
 
