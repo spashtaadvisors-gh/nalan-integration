@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { isLiquidGlassAvailable } from 'expo-glass-effect';
-import { Tabs, useRouter } from 'expo-router';
+import { Slot, Tabs, useRouter } from 'expo-router';
 import { NativeTabs } from 'expo-router/unstable-native-tabs';
 import { BlurView } from 'expo-blur';
 import { Platform, StyleSheet, useColorScheme, View } from 'react-native';
@@ -132,7 +132,11 @@ export default function TabLayout() {
     }
   }, [error, logout, router]);
 
-  if (Platform.OS !== 'web' && isLiquidGlassAvailable()) {
+  if (Platform.OS === 'web') {
+    return <Slot />;
+  }
+
+  if (isLiquidGlassAvailable()) {
     return <NativeTabLayout />;
   }
   return <ClassicTabLayout />;

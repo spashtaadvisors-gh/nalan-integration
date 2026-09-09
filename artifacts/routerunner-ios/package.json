@@ -6,7 +6,12 @@
   "expo": {
     "install": {
       "exclude": [
-        "react-native-maps"
+        "react-native-maps",
+        "expo",
+        "expo-glass-effect",
+        "expo-image-picker",
+        "expo-location",
+        "expo-router"
       ]
     }
   },

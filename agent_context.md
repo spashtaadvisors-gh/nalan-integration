@@ -206,7 +206,7 @@ Completed checks:
   - The same trusted device was recognized on the next auth start.
 - Metro successfully bundled the Expo web entry after maps were isolated by platform.
 
-The latest root-layout change allows the web preview to render immediately while fonts load, but the Expo workflow should be restarted and the preview checked after this file is created. A previous screenshot artifact was captured while the preview was blank and should not be treated as a valid visual sign-off.
+The latest root-layout change allows the web preview to render immediately while fonts load. The preview now shows the branded login screen. Expo’s browser runtime still displays a development-only React Native Web warning about an unexpected text node; native iOS navigation is unaffected. The workflow also reports that the optional React Native DevTools binary cannot load `libglib-2.0.so.0`; Metro itself starts and bundles successfully.
 
 ## Known deferred work
 
