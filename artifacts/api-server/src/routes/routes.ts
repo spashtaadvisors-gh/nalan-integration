@@ -2,7 +2,7 @@
 import type { Express } from "express";
 import { storage } from "../storage";
 import { api } from "./contract";
-import { setupAuth, isAuthenticated } from "../auth";
+import { setupAuth, isAuthenticated, isFullyVerifiedCookie } from "../auth";
 import { z } from "zod/v4";
 
 async function requireAdmin(req: any, res: any, next: any) {
@@ -18,7 +18,7 @@ export function registerRoutes(app: Express): void {
   setupAuth(app);
 
   app.get(api.profiles.get.path, isAuthenticated, async (req: any, res) => {
-    const profile = await storage.getProfile(req.session.userId);
+    const profile = await storage.getProfile(req.authUserId);
     if (!profile) return res.status(404).json({ message: "Profile not found" });
     res.json(profile);
   });
@@ -26,7 +26,7 @@ export function registerRoutes(app: Express): void {
   app.put(api.profiles.update.path, isAuthenticated, async (req: any, res) => {
     try {
       const input = api.profiles.update.input.parse(req.body);
-      const userId = req.session.userId;
+      const userId = req.authUserId;
       let profile = await storage.getProfile(userId);
       if (profile) profile = await storage.updateProfile(userId, input);
       else profile = await storage.createProfile({ userId, role: input.role ?? "customer", currentLat: input.currentLat, currentLng: input.currentLng, isAvailable: input.isAvailable ?? false, displayName: input.displayName, phone: input.phone, defaultAddress: input.defaultAddress, defaultAddressLat: input.defaultAddressLat, defaultAddressLng: input.defaultAddressLng, serviceRadiusKm: input.serviceRadiusKm, maxWeightKg: input.maxWeightKg });
@@ -38,7 +38,7 @@ export function registerRoutes(app: Express): void {
   });
 
   app.get(api.deliveries.list.path, isAuthenticated, async (req: any, res) => {
-    const userId = req.session.userId;
+    const userId = req.authUserId;
     const profile = await storage.getProfile(userId);
     if (!profile) return res.status(403).json({ message: "Profile setup required" });
     if (profile.role === "customer" || profile.role === "admin") return res.json(await storage.getUserDeliveries(userId, "customer"));
@@ -57,7 +57,7 @@ export function registerRoutes(app: Express): void {
   app.post(api.deliveries.create.path, isAuthenticated, async (req: any, res) => {
     try {
       const input = api.deliveries.create.input.parse(req.body);
-      const delivery = await storage.createDelivery({ ...input, customerId: req.session.userId, status: "pending" } as any);
+      const delivery = await storage.createDelivery({ ...input, customerId: req.authUserId, status: "pending" } as any);
       res.status(201).json(delivery);
     } catch (err) {
       if (err instanceof z.ZodError) return res.status(400).json({ message: err.issues[0].message });
@@ -78,7 +78,7 @@ export function registerRoutes(app: Express): void {
 
   app.delete("/api/deliveries/:id", isAuthenticated, async (req: any, res) => {
     const id = Number(req.params.id);
-    const userId = req.session.userId;
+    const userId = req.authUserId;
     const delivery = await storage.getDelivery(id);
     if (!delivery) return res.status(404).json({ message: "Delivery not found" });
     if (delivery.customerId !== userId) return res.status(403).json({ message: "Not your delivery" });
@@ -89,7 +89,7 @@ export function registerRoutes(app: Express): void {
 
   app.post("/api/deliveries/:id/claim", isAuthenticated, async (req: any, res) => {
     const id = Number(req.params.id);
-    const driverId = req.session.userId;
+    const driverId = req.authUserId;
     const profile = await storage.getProfile(driverId);
     if (!profile || profile.role !== "driver") return res.status(403).json({ message: "Only drivers can claim deliveries" });
     const claimed = await storage.claimDelivery(id, driverId);
@@ -104,7 +104,7 @@ export function registerRoutes(app: Express): void {
     const schema = z.object({ role: z.enum(["customer", "driver"]) });
     try {
       const { role } = schema.parse(req.body);
-      const userId = req.session.userId;
+      const userId = req.authUserId;
       const profile = await storage.getProfile(userId);
       if (!profile) return res.status(404).json({ message: "Profile not found" });
       if (profile.role === "admin") return res.status(403).json({ message: "Admins cannot switch roles this way" });
@@ -117,10 +117,10 @@ export function registerRoutes(app: Express): void {
     }
   });
 
-  app.post("/api/admin/claim", isAuthenticated, async (req: any, res) => {
+  app.post("/api/admin/claim", isFullyVerifiedCookie, async (req: any, res) => {
     const exists = await storage.adminExists();
     if (exists) return res.status(403).json({ message: "An admin already exists. Contact your admin to be promoted." });
-    const userId = req.session.userId;
+    const userId = req.authUserId;
     const profile = await storage.getProfile(userId);
     const updated = profile ? await storage.updateProfile(userId, { role: "admin" }) : await storage.createProfile({ userId, role: "admin" });
     res.json(updated);

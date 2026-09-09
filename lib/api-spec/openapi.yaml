@@ -1,36 +1,133 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: RouteRunner API
 servers:
   - url: /api
-    description: Base API path
-tags:
-  - name: health
-    description: Health operations
+security:
+  - bearerAuth: []
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
-      summary: Health check
-      description: Returns server health status
       responses:
-        "200":
-          description: Healthy
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/HealthStatus"
+        "200": { description: Healthy, content: { application/json: { schema: { $ref: "#/components/schemas/HealthStatus" } } } }
+  /mobile/auth/start:
+    post:
+      operationId: mobileAuthStart
+      security: []
+      tags: [mobile-auth]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/MobileAuthStartInput" } } } }
+      responses:
+        "200": { description: Authentication step, content: { application/json: { schema: { $ref: "#/components/schemas/MobileAuthStartResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /mobile/auth/verify:
+    post:
+      operationId: mobileAuthVerify
+      security: []
+      tags: [mobile-auth]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/MobileAuthVerifyInput" } } } }
+      responses:
+        "200": { description: Authenticated mobile user, content: { application/json: { schema: { $ref: "#/components/schemas/MobileAuthVerifyResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /mobile/auth/logout:
+    post:
+      operationId: mobileAuthLogout
+      tags: [mobile-auth]
+      responses:
+        "200": { description: Session revoked, content: { application/json: { schema: { $ref: "#/components/schemas/SuccessResponse" } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /profiles/me:
+    get:
+      operationId: getMyProfile
+      tags: [profiles]
+      responses:
+        "200": { description: Profile, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+    put:
+      operationId: updateMyProfile
+      tags: [profiles]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProfileInput" } } } }
+      responses:
+        "200": { description: Profile, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+  /profiles/me/switch-role:
+    post:
+      operationId: switchMyRole
+      tags: [profiles]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RoleSwitchInput" } } } }
+      responses:
+        "200": { description: Updated profile, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+  /deliveries:
+    get:
+      operationId: listDeliveries
+      tags: [deliveries]
+      parameters: [{ name: status, in: query, required: false, schema: { type: string, enum: [pending, assigned, picked_up, delivered] } }]
+      responses:
+        "200": { description: Deliveries, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Delivery" } } } } }
+    post:
+      operationId: createDelivery
+      tags: [deliveries]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DeliveryInput" } } } }
+      responses:
+        "201": { description: Delivery created, content: { application/json: { schema: { $ref: "#/components/schemas/Delivery" } } } }
+  /deliveries/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: number } }]
+    get:
+      operationId: getDelivery
+      tags: [deliveries]
+      responses:
+        "200": { description: Delivery, content: { application/json: { schema: { $ref: "#/components/schemas/Delivery" } } } }
+    patch:
+      operationId: updateDelivery
+      tags: [deliveries]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DeliveryUpdate" } } } }
+      responses:
+        "200": { description: Delivery, content: { application/json: { schema: { $ref: "#/components/schemas/Delivery" } } } }
+    delete:
+      operationId: deleteDelivery
+      tags: [deliveries]
+      responses: { "204": { description: Deleted } }
+  /deliveries/{id}/claim:
+    post:
+      operationId: claimDelivery
+      tags: [deliveries]
+      parameters: [{ name: id, in: path, required: true, schema: { type: number } }]
+      responses:
+        "200": { description: Claimed delivery, content: { application/json: { schema: { $ref: "#/components/schemas/Delivery" } } } }
 components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: opaque }
+  responses:
+    BadRequest: { description: Invalid request }
+    Unauthorized: { description: Authentication required }
   schemas:
-    HealthStatus:
+    HealthStatus: { type: object, properties: { status: { type: string } }, required: [status] }
+    MobileAuthStartInput: { type: object, properties: { phone: { type: string }, deviceId: { type: string, minLength: 32 } }, required: [phone, deviceId] }
+    MobileAuthVerifyInput: { type: object, properties: { phone: { type: string }, deviceId: { type: string, minLength: 32 }, code: { type: string, pattern: '^\d{6}$' } }, required: [phone, deviceId, code] }
+    MobileAuthStartResult: { type: object, properties: { next: { type: string, enum: [authenticated, otp] }, token: { type: string }, needsRegistration: { type: boolean }, debugCode: { type: string } }, required: [next] }
+    MobileAuthVerifyResult: { type: object, properties: { token: { type: string }, needsRegistration: { type: boolean }, user: { $ref: "#/components/schemas/User" } }, required: [token, needsRegistration, user] }
+    SuccessResponse: { type: object, properties: { success: { type: boolean } }, required: [success] }
+    User:
       type: object
-      properties:
-        status:
-          type: string
-      required:
-        - status
-
+      properties: { id: { type: string }, phone: { type: [string, "null"] }, email: { type: [string, "null"] }, firstName: { type: [string, "null"] }, lastName: { type: [string, "null"] }, profileImageUrl: { type: [string, "null"] }, createdAt: { type: [string, "null"], format: date-time }, updatedAt: { type: [string, "null"], format: date-time } }
+      required: [id]
+    Profile:
+      type: object
+      properties: { id: { type: number }, userId: { type: string }, role: { type: string, enum: [customer, driver, admin] }, currentLat: { type: [number, "null"] }, currentLng: { type: [number, "null"] }, isAvailable: { type: boolean }, displayName: { type: [string, "null"] }, phone: { type: [string, "null"] }, defaultAddress: { type: [string, "null"] }, defaultAddressLat: { type: [number, "null"] }, defaultAddressLng: { type: [number, "null"] }, serviceRadiusKm: { type: [number, "null"] }, maxWeightKg: { type: [number, "null"] }, allowRoleSwitching: { type: boolean } }
+      required: [id, userId, role, isAvailable, allowRoleSwitching]
+    ProfileInput:
+      type: object
+      properties: { role: { type: string, enum: [customer, driver, admin] }, currentLat: { type: [number, "null"] }, currentLng: { type: [number, "null"] }, isAvailable: { type: boolean }, displayName: { type: [string, "null"] }, phone: { type: [string, "null"] }, defaultAddress: { type: [string, "null"] }, defaultAddressLat: { type: [number, "null"] }, defaultAddressLng: { type: [number, "null"] }, serviceRadiusKm: { type: [number, "null"] }, maxWeightKg: { type: [number, "null"] }, allowRoleSwitching: { type: boolean } }
+    RoleSwitchInput: { type: object, properties: { role: { type: string, enum: [customer, driver] } }, required: [role] }
+    DeliveryInput:
+      type: object
+      properties: { pickupAddress: { type: string }, pickupLat: { type: number }, pickupLng: { type: number }, dropoffAddress: { type: string }, dropoffLat: { type: number }, dropoffLng: { type: number }, description: { type: string }, price: { type: number }, weightKg: { type: [number, "null"] }, notes: { type: [string, "null"] } }
+      required: [pickupAddress, pickupLat, pickupLng, dropoffAddress, dropoffLat, dropoffLng, description, price]
+    DeliveryUpdate: { type: object, properties: { status: { type: string, enum: [pending, assigned, picked_up, delivered] }, driverId: { type: [string, "null"] } } }
+    Delivery:
+      allOf:
+        - $ref: "#/components/schemas/DeliveryInput"
+        - type: object
+          properties: { id: { type: number }, customerId: { type: string }, driverId: { type: [string, "null"] }, status: { type: string, enum: [pending, assigned, picked_up, delivered] }, createdAt: { type: [string, "null"], format: date-time }, driverCurrentLat: { type: [number, "null"] }, driverCurrentLng: { type: [number, "null"] } }
+          required: [id, customerId, status]
