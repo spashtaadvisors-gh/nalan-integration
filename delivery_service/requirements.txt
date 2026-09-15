@@ -1,0 +1,8 @@
+fastapi>=0.110,<1
+uvicorn[standard]>=0.27,<1
+asyncpg>=0.29,<1
+sqlalchemy>=2.0,<3
+geoalchemy2>=0.15,<1
+httpx>=0.27,<1
+aiokafka>=0.10,<1
+pydantic-settings>=2.2,<3
