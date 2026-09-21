@@ -1,5 +1,16 @@
 CREATE EXTENSION IF NOT EXISTS postgis;
 
+CREATE TABLE IF NOT EXISTS customers (
+  customer_id uuid PRIMARY KEY,
+  first_name text NOT NULL,
+  last_name text NOT NULL,
+  home_address text NOT NULL,
+  phone_number text,
+  email_id text,
+  payment_id text,
+  is_delivery_partner boolean NOT NULL DEFAULT false
+);
+
 CREATE TABLE IF NOT EXISTS deliveries (
   id uuid PRIMARY KEY,
   customer_id uuid NOT NULL,
@@ -10,13 +21,33 @@ CREATE TABLE IF NOT EXISTS deliveries (
   pickup_location geography(Point, 4326) NOT NULL,
   dropoff_address text NOT NULL,
   dropoff_location geography(Point, 4326) NOT NULL,
+  weight_in_lb double precision NOT NULL DEFAULT 0,
+  delivery_fee numeric(10, 2) NOT NULL DEFAULT 0,
+  special_instructions text NOT NULL DEFAULT '',
   status_version bigint NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE deliveries
+  ADD COLUMN IF NOT EXISTS weight_in_lb double precision NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS delivery_fee numeric(10, 2) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS special_instructions text NOT NULL DEFAULT '';
+
 CREATE INDEX IF NOT EXISTS deliveries_status_idx
   ON deliveries (status);
+
+CREATE TABLE IF NOT EXISTS deliery_partner_delivery_notifications (
+  delivery_id uuid NOT NULL,
+  delivery_partner_id uuid NOT NULL,
+  status text NOT NULL CHECK (status IN ('notified', 'accepted', 'rejected')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (delivery_id, delivery_partner_id)
+);
+
+CREATE INDEX IF NOT EXISTS delivery_partner_delivery_notifications_status_idx
+  ON deliery_partner_delivery_notifications (status);
 
 CREATE TABLE IF NOT EXISTS delivery_partner_locations (
   partner_id uuid PRIMARY KEY,

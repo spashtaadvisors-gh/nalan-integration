@@ -4,7 +4,8 @@ set -euo pipefail
 container_name=delivery-service
 image=delivery-service:latest
 network=routerunner-net
-ca_certificate_path=${KAFKA_CA_CERTIFICATE_PATH:-/home/settiy/kafka-broker_pub.crt}
+ca_certificate_path=${KAFKA_CA_CERTIFICATE_PATH:-/home/settiy/kafka-broker_pubk.crt}
+database_host=${DATABASE_HOST:-host.docker.internal}
 
 : "${KAFKA_SASL_PASSWORD:?KAFKA_SASL_PASSWORD is required}"
 : "${DATABASE_URL:?DATABASE_URL is required}"
@@ -14,17 +15,25 @@ if [[ ! -f "$ca_certificate_path" ]]; then
   exit 1
 fi
 
-exec docker run \
+database_url="${DATABASE_URL/@postgres:/@${database_host}:}"
+
+existing_container_id="$(docker container ls --all --quiet --filter "name=^/${container_name}$")"
+if [[ -n "$existing_container_id" ]]; then
+  docker container rm --force "$existing_container_id"
+fi
+
+exec docker run --detach \
   --name "$container_name" \
   --hostname delivery-service \
   --network "$network" \
-  --publish 8000:8000 \
+  --add-host "host.docker.internal:host-gateway" \
+  --restart unless-stopped \
   --mount "type=bind,source=${ca_certificate_path},target=/run/secrets/kafka/ca.crt,readonly" \
   --env "KAFKA_ENDPOINT=${KAFKA_ENDPOINT:-kafka:9092}" \
-  --env "KAFKA_CONSUMER_TOPIC=${KAFKA_CONSUMER_TOPIC:-delivery.requested.v1}" \
+  --env "KAFKA_CONSUMER_TOPIC=${KAFKA_CONSUMER_TOPIC:-delivery.offer.created.v1}" \
   --env "KAFKA_CONSUMER_GROUP=${KAFKA_CONSUMER_GROUP:-delivery-service}" \
   --env "KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt" \
   --env "KAFKA_SASL_USERNAME=${KAFKA_SASL_USERNAME:-delivery-service}" \
   --env "KAFKA_SASL_PASSWORD=${KAFKA_SASL_PASSWORD}" \
-  --env "DATABASE_URL=${DATABASE_URL}" \
+  --env "DATABASE_URL=${database_url}" \
   "$image"

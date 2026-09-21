@@ -7,7 +7,8 @@ project_dir="$(cd -- "${script_dir}/.." && pwd)"
 docker rm --force \
   kafka-broker \
   kafka-ui \
-  delivery-service >/dev/null 2>&1 || true
+  delivery-service \
+  matching-service >/dev/null 2>&1 || true
 
 docker build \
   --tag kafka-broker:latest \
@@ -23,3 +24,8 @@ docker build \
   --tag delivery-service:latest \
   --file "${project_dir}/delivery_service/Dockerfile" \
   "${project_dir}/delivery_service"
+
+docker build \
+  --tag matching-service:latest \
+  --file "${project_dir}/matching_service/Dockerfile" \
+  "${project_dir}/matching_service"

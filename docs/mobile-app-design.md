@@ -286,6 +286,7 @@ Suggested topics:
 | --- | --- | --- | --- |
 | `delivery.requested.v1` | Delivery Service | Matching Service | `delivery_id` |
 | `delivery.offer.created.v1` | Matching Service | Delivery Service, WebSocket Gateway | `delivery_id` |
+| `delivery.partner_notifications.v1` | Matching Service | Delivery Service | `delivery_id` |
 | `delivery.assigned.v1` | Matching/Delivery Service | WebSocket Gateway, notifications | `delivery_id` |
 | `delivery.status.updated.v1` | Delivery Service | WebSocket Gateway, analytics | `delivery_id` |
 | `partner.location.v1` | Location Ingestion API | Location DB updater | `partner_id` |
@@ -311,6 +312,17 @@ existing profiles domain, but give each service ownership of its tables.
 ```sql
 CREATE EXTENSION IF NOT EXISTS postgis;
 
+CREATE TABLE customers (
+  customer_id uuid PRIMARY KEY,
+  first_name text NOT NULL,
+  last_name text NOT NULL,
+  home_address text NOT NULL,
+  phone_number text,
+  email_id text,
+  payment_id text,
+  is_delivery_partner boolean NOT NULL DEFAULT false
+);
+
 CREATE TABLE deliveries (
   id uuid PRIMARY KEY,
   customer_id uuid NOT NULL,
@@ -321,6 +333,9 @@ CREATE TABLE deliveries (
   pickup_location geography(Point, 4326) NOT NULL,
   dropoff_address text NOT NULL,
   dropoff_location geography(Point, 4326) NOT NULL,
+  weight_in_lb double precision NOT NULL DEFAULT 0,
+  delivery_fee numeric(10, 2) NOT NULL DEFAULT 0,
+  special_instructions text NOT NULL DEFAULT '',
   status_version bigint NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
