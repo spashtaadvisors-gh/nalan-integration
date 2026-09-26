@@ -9,8 +9,8 @@ set -eu
 : "${KAFKA_ADMIN_SASL_PASSWORD:?KAFKA_ADMIN_SASL_PASSWORD is required}"
 : "${KAFKA_UI_SASL_USERNAME:?KAFKA_UI_SASL_USERNAME is required}"
 : "${KAFKA_UI_SASL_PASSWORD:?KAFKA_UI_SASL_PASSWORD is required}"
-: "${KAFKA_SASL_USERNAME:?KAFKA_SASL_USERNAME is required}"
-: "${KAFKA_SASL_PASSWORD:?KAFKA_SASL_PASSWORD is required}"
+: "${KAFKA_DELIVERY_SERVICE_USERNAME:?KAFKA_DELIVERY_SERVICE_USERNAME is required}"
+: "${KAFKA_DELIVERY_SERVICE_PASSWORD:?KAFKA_DELIVERY_SERVICE_PASSWORD is required}"
 : "${KAFKA_MATCHING_SASL_USERNAME:?KAFKA_MATCHING_SASL_USERNAME is required}"
 : "${KAFKA_MATCHING_SASL_PASSWORD:?KAFKA_MATCHING_SASL_PASSWORD is required}"
 
@@ -44,7 +44,7 @@ if [ ! -f "${log_directory}/meta.properties" ]; then
     --config "$config_file" \
     --cluster-id "$(/opt/kafka/bin/kafka-storage.sh random-uuid)" \
     --add-scram "$ui_scram" \
-    --add-scram "SCRAM-SHA-512=[name=${KAFKA_SASL_USERNAME},password=${KAFKA_SASL_PASSWORD}]" \
+    --add-scram "SCRAM-SHA-512=[name=${KAFKA_DELIVERY_SERVICE_USERNAME},password=${KAFKA_SASL_DELIVERY_SERVICE_PASSWORD}]" \
     --add-scram "SCRAM-SHA-512=[name=${KAFKA_MATCHING_SASL_USERNAME},password=${KAFKA_MATCHING_SASL_PASSWORD}]" \
     --add-scram "SCRAM-SHA-512=[name=${KAFKA_ADMIN_SASL_USERNAME},password=${KAFKA_ADMIN_SASL_PASSWORD}]" \
     --add-scram "SCRAM-SHA-512=[name=${KAFKA_BROKER_SASL_USERNAME},password=${KAFKA_BROKER_SASL_PASSWORD}]"

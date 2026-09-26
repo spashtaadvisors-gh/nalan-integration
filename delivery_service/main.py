@@ -35,8 +35,8 @@ class Settings(BaseSettings):
     kafka_consumer_topic: str = "delivery.offer.created.v1"
     kafka_consumer_group: str = "delivery-service"
     kafka_ssl_ca_file: str = "/run/secrets/kafka/ca.crt"
-    kafka_sasl_username: str = "delivery-service"
-    kafka_sasl_password: str
+    kafka_delivery_service_username: str = "delivery-service"
+    kafka_delivery_service_password: str
     geocoder_url: str = "https://nominatim.openstreetmap.org/search"
     geocoder_user_agent: str = "routerunner-delivery-service/1.0"
 
@@ -194,8 +194,8 @@ async def outbox_publisher(
                         bootstrap_servers=normalize_kafka_endpoint(settings.kafka_endpoint),
                         security_protocol="SASL_SSL",
                         sasl_mechanism="SCRAM-SHA-512",
-                        sasl_plain_username=settings.kafka_sasl_username,
-                        sasl_plain_password=settings.kafka_sasl_password,
+                        sasl_plain_username=settings.kafka_delivery_service_username,
+                        sasl_plain_password=settings.kafka_delivery_service_password,
                         ssl_context=ssl_context,
                     )
                     await producer.start()
@@ -251,8 +251,8 @@ async def kafka_consumer(
                         group_id=settings.kafka_consumer_group,
                         security_protocol="SASL_SSL",
                         sasl_mechanism="SCRAM-SHA-512",
-                        sasl_plain_username=settings.kafka_sasl_username,
-                        sasl_plain_password=settings.kafka_sasl_password,
+                        sasl_plain_username=settings.kafka_delivery_service_username,
+                        sasl_plain_password=settings.kafka_delivery_service_password,
                         ssl_context=ssl_context,
                         enable_auto_commit=False,
                         auto_offset_reset="earliest",

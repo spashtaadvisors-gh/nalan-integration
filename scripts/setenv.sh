@@ -4,10 +4,10 @@ export KAFKA_BROKER_SASL_PASSWORD='<<password>>'
 export KAFKA_ADMIN_SASL_USERNAME=kafka-admin
 export KAFKA_ADMIN_SASL_PASSWORD='<<password>>'
 
-export KAFKA_SASL_USERNAME=delivery-service
-export KAFKA_SASL_PASSWORD='<<password>>'
-export KAFKA_MATCHING_SASL_USERNAME=matching-service
-export KAFKA_MATCHING_SASL_PASSWORD='<<password>>'
+export KAFKA_DELIVERY_SERVICE_USERNAME=delivery-service
+export KAFKA_DELIVERY_SERVICE_PASSWORD='<<password>>'
+export KAFKA_MATCHING_SERVICE_USERNAME=matching-service
+export KAFKA_MATCHING_SERVICE_PASSWORD='<<password>>'
 
 export KAFKA_KEYSTORE_PASSWORD='jkskeystore'
 export KAFKA_KEY_PASSWORD='<<password>>'

@@ -7,7 +7,7 @@ network=routerunner-net
 ca_certificate_path=${KAFKA_CA_CERTIFICATE_PATH:-/home/settiy/kafka-broker_pubk.crt}
 database_host=${DATABASE_HOST:-host.docker.internal}
 
-: "${KAFKA_SASL_PASSWORD:?KAFKA_SASL_PASSWORD is required}"
+: "${KAFKA_DELIVERY_SERVICE_PASSWORD:?KAFKA_DELIVERY_SERVICE_PASSWORD is required}"
 : "${DATABASE_URL:?DATABASE_URL is required}"
 
 if [[ ! -f "$ca_certificate_path" ]]; then
@@ -33,7 +33,7 @@ exec docker run --detach \
   --env "KAFKA_CONSUMER_TOPIC=${KAFKA_CONSUMER_TOPIC:-delivery.offer.created.v1}" \
   --env "KAFKA_CONSUMER_GROUP=${KAFKA_CONSUMER_GROUP:-delivery-service}" \
   --env "KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt" \
-  --env "KAFKA_SASL_USERNAME=${KAFKA_SASL_USERNAME:-delivery-service}" \
-  --env "KAFKA_SASL_PASSWORD=${KAFKA_SASL_PASSWORD}" \
+  --env "KAFKA_DELIVERY_SERVICE_USERNAME=${KAFKA_DELIVERY_SERVICE_USERNAME:-delivery-service}" \
+  --env "KAFKA_DELIVERY_SERVICE_PASSWORD=${KAFKA_DELIVERY_SERVICE_PASSWORD}" \
   --env "DATABASE_URL=${database_url}" \
   "$image"

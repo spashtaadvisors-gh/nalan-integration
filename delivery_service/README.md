@@ -15,15 +15,16 @@ KAFKA_CONSUMER_GROUP=delivery-service
 GEOCODER_URL=https://nominatim.openstreetmap.org/search
 GEOCODER_USER_AGENT=routerunner-delivery-service/1.0
 KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt
-KAFKA_SASL_USERNAME=delivery-service
-KAFKA_SASL_PASSWORD=******
+KAFKA_DELIVERY_SERVICE_USERNAME=delivery-service
+KAFKA_DELIVERY_SERVICE_PASSWORD=******
 DATABASE_URL=postgresql+asyncpg://appuser:routerunneruser@postgres:5432/routerunner
 ```
 
 Kafka access uses `SASL_SSL` with `SCRAM-SHA-512`. The broker certificate is
 used for TLS server authentication; the delivery service authenticates with
-`KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD`. Mount only the CA certificate
-at `KAFKA_SSL_CA_FILE`; no client certificate or client private key is needed.
+`KAFKA_DELIVERY_SERVICE_USERNAME` and `KAFKA_DELIVERY_SERVICE_PASSWORD`.
+Mount only the CA certificate at `KAFKA_SSL_CA_FILE`; no client certificate or
+client private key is needed.
 
 Kafka authorization is deny-by-default. The
 `scripts/start-kafka-container.sh` startup script uses the administrator SCRAM

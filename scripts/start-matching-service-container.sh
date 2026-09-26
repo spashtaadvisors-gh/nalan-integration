@@ -21,8 +21,8 @@ exec docker run --detach --name "$container_name" --hostname matching-service \
   --env "KAFKA_CONSUMER_TOPIC=delivery.requested.v1" \
   --env "KAFKA_CONSUMER_GROUP=delivery-matching" \
   --env "KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt" \
-  --env "KAFKA_SASL_USERNAME=${KAFKA_MATCHING_SASL_USERNAME:-matching-service}" \
-  --env "KAFKA_SASL_PASSWORD=${KAFKA_MATCHING_SASL_PASSWORD}" \
+  --env "KAFKA_SASL_USERNAME=${KAFKA_MATCHING_SERVICE_USERNAME:-matching-service}" \
+  --env "KAFKA_SASL_PASSWORD=${KAFKA_MATCHING_SERVICE_PASSWORD}" \
   --env "H3_RESOLUTION=${H3_RESOLUTION:-9}" \
   --env "H3_SEARCH_K=${H3_SEARCH_K:-8}" \
   --env "DATABASE_URL=${database_url}" "$image"
