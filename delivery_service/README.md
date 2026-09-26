@@ -1,8 +1,8 @@
 # Delivery service
 
-FastAPI service for creating, assigning, and progressing deliveries. It uses
-PostgreSQL with SQLAlchemy async ORM, GeoAlchemy2 for PostGIS locations, a
-transactional outbox, Nominatim for address geocoding, and Kafka for events.
+Background delivery processor with a health check. It uses PostgreSQL with
+SQLAlchemy async ORM, GeoAlchemy2 for PostGIS locations, a transactional
+outbox, Nominatim for address geocoding, and Kafka for events.
 
 ## Configuration
 
@@ -10,8 +10,10 @@ The worker reads these environment variables:
 
 ```text
 KAFKA_ENDPOINT=kafka:9092
-KAFKA_CONSUMER_TOPIC=delivery.requested.v1
+KAFKA_CONSUMER_TOPIC=delivery.offer.created.v1
 KAFKA_CONSUMER_GROUP=delivery-service
+GEOCODER_URL=https://nominatim.openstreetmap.org/search
+GEOCODER_USER_AGENT=routerunner-delivery-service/1.0
 KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt
 KAFKA_SASL_USERNAME=delivery-service
 KAFKA_SASL_PASSWORD=******
@@ -23,16 +25,16 @@ used for TLS server authentication; the delivery service authenticates with
 `KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD`. Mount only the CA certificate
 at `KAFKA_SSL_CA_FILE`; no client certificate or client private key is needed.
 
-Kafka authorization is deny-by-default. After Kafka starts, use an
-administrator SCRAM user to grant the delivery service only the permissions
-it needs:
+Kafka authorization is deny-by-default. The
+`scripts/start-kafka-container.sh` startup script uses the administrator SCRAM
+user to grant the delivery service only the permissions it needs:
 
 ```sh
 kafka-acls.sh --bootstrap-server kafka:9092 \
   --command-config /etc/kafka/secrets/admin-client.properties \
   --add --allow-principal User:delivery-service \
   --operation READ --operation DESCRIBE \
-  --topic delivery.requested.v1
+  --topic delivery.offer.created.v1
 
 kafka-acls.sh --bootstrap-server kafka:9092 \
   --command-config /etc/kafka/secrets/admin-client.properties \
@@ -47,6 +49,12 @@ kafka-acls.sh --bootstrap-server kafka:9092 \
   --topic delivery. --resource-pattern-type prefixed
 ```
 
+The matching service uses a separate `matching-service` principal with READ
+access to `delivery.requested.v1`, consumer-group access to
+`delivery-matching`, and WRITE access to
+`delivery.partner_notifications.v1`. Run
+`scripts/configure-kafka-acls.sh` after creating both SCRAM users.
+
 The Kafka broker uses the mounted
 `/etc/kafka/secrets/broker.keystore.jks` file. Set
 `KAFKA_KEYSTORE_PASSWORD`, `KAFKA_KEY_PASSWORD`,
@@ -55,9 +63,9 @@ The Kafka broker uses the mounted
 certificate must include `kafka` in its subject alternative names.
 
 SCRAM credentials must exist in the KRaft metadata before clients connect.
-When initializing a new cluster, format the storage with the broker
-credential, then create the delivery-service credential with
-`kafka-configs.sh`. Keep the passwords in your secret manager:
+When initializing a new cluster, the Kafka entrypoint formats the storage
+with the broker, admin, UI, and delivery-service credentials. Keep the
+passwords in your secret manager:
 
 ```sh
 kafka-storage.sh format --standalone \
@@ -77,24 +85,42 @@ The Kafka consumer continuously waits for messages on
 the ORM-managed `consumed_messages` table inside a database transaction, then
 commits the Kafka offset. Duplicate event IDs are ignored safely.
 
-This is a strict background processor. It has no delivery command endpoints;
-delivery requests and status commands must be published to Kafka by upstream
-services. The `/health` endpoint is retained for container health checks.
+This is a background processor, not a delivery Web API. It consumes
+`delivery.offer.created.v1` messages containing `delivery_id`, `customer_id`,
+`pickup_address`, and `dropoff_address`. For each new event it geocodes both
+addresses with Nominatim, writes the delivery and its
+`delivery.requested.v1` outbox event in one transaction, and records the
+consumed event for idempotency. The background publisher then publishes the
+outbox event to Kafka and marks the row as published.
+
+Partner matching runs independently in `matching_service`. The delivery
+worker only consumes offer-created events and publishes `delivery.requested.v1`.
+
+## Matching service
+
+Build and start the matching worker separately:
+
+```sh
+docker build -t matching-service:latest -f ../matching_service/Dockerfile ../matching_service
+../scripts/start-matching-service-container.sh
+```
+
+The matching worker consumes `delivery.requested.v1` as group
+`delivery-matching`, uses PostGIS to select available partners with a fresh
+location within one mile. It first uses Uber H3 (`H3_RESOLUTION`, default 9)
+and a configurable `grid_disk` search (`H3_SEARCH_K`, default 8) to generate
+candidates, then uses PostGIS for the exact pickup distance check. It also
+requires each partner's home address to be within two miles of the requestor's
+home address. It persists notifications, and publishes
+`delivery.partner_notifications.v1` through its outbox. It authenticates as
+`KAFKA_MATCHING_SASL_USERNAME` (default `matching-service`), separate from the
+delivery worker credentials.
 
 ## Run locally
 
 ```sh
 pip install -r requirements.txt
-uvicorn main:app --reload
-```
-
-## API
-
-```text
-POST  /deliveries
-POST  /deliveries/{delivery_id}/accept
-PATCH /deliveries/{delivery_id}/status
-GET   /health
+python -m main
 ```
 
 Events are published from `outbox_events` and retried when Kafka is

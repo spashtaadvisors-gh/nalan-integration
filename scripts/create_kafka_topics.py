@@ -16,6 +16,7 @@ from aiokafka.errors import TopicAlreadyExistsError
 TOPICS: tuple[str, ...] = (
     "delivery.requested.v1",
     "delivery.offer.created.v1",
+    "delivery.partner_notifications.v1",
     "delivery.assigned.v1",
     "delivery.status.updated.v1",
     "partner.location.v1",
@@ -70,10 +71,19 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=os.getenv("KAFKA_SSL_CAFILE", os.getenv("KAFKA_SSL_CA_FILE")),
         help="CA certificate file for SSL connections (default: KAFKA_SSL_CAFILE or KAFKA_SSL_CA_FILE)",
     )
-    parser.add_argument(
+    hostname_verification = parser.add_mutually_exclusive_group()
+    hostname_verification.add_argument(
         "--ssl-disable-hostname-verification",
+        dest="ssl_disable_hostname_verification",
         action="store_true",
-        help="Disable TLS hostname verification while retaining CA certificate validation",
+        default=True,
+        help="Disable TLS hostname verification (default)",
+    )
+    hostname_verification.add_argument(
+        "--ssl-enable-hostname-verification",
+        dest="ssl_disable_hostname_verification",
+        action="store_false",
+        help="Enable TLS hostname verification",
     )
     args = parser.parse_args(argv)
     if args.partitions < 1:

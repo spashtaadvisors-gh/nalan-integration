@@ -9,6 +9,7 @@ main() {
   ui_container_name=kafka-ui
   ui_image=kafka-ui:latest
   network=routerunner-net
+  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
   : "${KAFKA_KEYSTORE_PASSWORD:?KAFKA_KEYSTORE_PASSWORD is required}"
   : "${KAFKA_BROKER_SASL_USERNAME:?KAFKA_BROKER_SASL_USERNAME is required}"
@@ -17,6 +18,10 @@ main() {
   : "${KAFKA_ADMIN_SASL_PASSWORD:?KAFKA_ADMIN_SASL_PASSWORD is required}"
   : "${KAFKA_UI_SASL_USERNAME:?KAFKA_UI_SASL_USERNAME is required}"
   : "${KAFKA_UI_SASL_PASSWORD:?KAFKA_UI_SASL_PASSWORD is required}"
+  : "${KAFKA_SASL_USERNAME:?KAFKA_SASL_USERNAME is required}"
+  : "${KAFKA_SASL_PASSWORD:?KAFKA_SASL_PASSWORD is required}"
+  : "${KAFKA_MATCHING_SASL_USERNAME:?KAFKA_MATCHING_SASL_USERNAME is required}"
+  : "${KAFKA_MATCHING_SASL_PASSWORD:?KAFKA_MATCHING_SASL_PASSWORD is required}"
 
   if [[ ! -f "$keystore_path" ]]; then
     printf 'Keystore not found: %s\n' "$keystore_path" >&2
@@ -57,8 +62,12 @@ main() {
     --env "KAFKA_ADMIN_SASL_PASSWORD=${KAFKA_ADMIN_SASL_PASSWORD}" \
     --env "KAFKA_UI_SASL_USERNAME=${KAFKA_UI_SASL_USERNAME}" \
     --env "KAFKA_UI_SASL_PASSWORD=${KAFKA_UI_SASL_PASSWORD}" \
+    --env "KAFKA_SASL_USERNAME=${KAFKA_SASL_USERNAME}" \
+    --env "KAFKA_SASL_PASSWORD=${KAFKA_SASL_PASSWORD}" \
+    --env "KAFKA_MATCHING_SASL_USERNAME=${KAFKA_MATCHING_SASL_USERNAME}" \
+    --env "KAFKA_MATCHING_SASL_PASSWORD=${KAFKA_MATCHING_SASL_PASSWORD}" \
     "$image"
-
+  
   docker run --detach \
     --name "$ui_container_name" \
     --hostname kafka-ui \
@@ -67,9 +76,9 @@ main() {
     --mount "type=bind,source=${certificate_path},target=/run/secrets/kafka/kafka-broker_pubk.crt,readonly" \
     --env "KAFKA_UI_SASL_USERNAME=${KAFKA_UI_SASL_USERNAME}" \
     --env "KAFKA_UI_SASL_PASSWORD=${KAFKA_UI_SASL_PASSWORD}" \
-      --env "KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"${KAFKA_UI_SASL_USERNAME}\" password=\"${KAFKA_UI_SASL_PASSWORD}\";" \
-      --env "KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE=PEM" \
-      "$ui_image"
+    --env "KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG=org.apache.kafka.common.security.scram.ScramLoginModule required username=\"${KAFKA_UI_SASL_USERNAME}\" password=\"${KAFKA_UI_SASL_PASSWORD}\";" \
+    --env "KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE=PEM" \
+    "$ui_image"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

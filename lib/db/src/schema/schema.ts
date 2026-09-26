@@ -1,4 +1,4 @@
-import { pgTable, text, serial, integer, boolean, timestamp, doublePrecision, varchar } from "drizzle-orm/pg-core";
+import { pgTable, text, serial, integer, boolean, timestamp, doublePrecision, varchar, numeric } from "drizzle-orm/pg-core";
 import { z } from "zod/v4";
 import { users } from "./models/auth";
 import { relations } from "drizzle-orm";
@@ -32,6 +32,9 @@ export const deliveries = pgTable("deliveries", {
   dropoffAddress: text("dropoff_address").notNull(),
   dropoffLat: doublePrecision("dropoff_lat").notNull(),
   dropoffLng: doublePrecision("dropoff_lng").notNull(),
+  weightInLb: doublePrecision("weight_in_lb").default(0).notNull(),
+  deliveryFee: numeric("delivery_fee", { precision: 10, scale: 2 }).default("0").notNull(),
+  specialInstructions: text("special_instructions").default("").notNull(),
   status: text("status", { enum: ["pending", "assigned", "picked_up", "delivered"] }).default("pending").notNull(),
   description: text("description").notNull(),
   price: integer("price").notNull(),
