@@ -1,0 +1,208 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+type api struct {
+	db *gorm.DB
+}
+
+type acceptOfferRequest struct {
+	EventType     string `json:"eventType"`
+	OfferID       string `json:"offerId"`
+	PartnerUserID string `json:"partnerUserId"`
+}
+
+type acceptedOffer struct {
+	DeliveryID uuid.UUID
+}
+
+var errOfferNotAcceptable = errors.New("offer is no longer available for this partner")
+
+func newRouter(service api) *gin.Engine {
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.RedirectTrailingSlash = false
+	router.RedirectFixedPath = false
+	router.HandleMethodNotAllowed = true
+	router.GET("/healthz", service.health)
+	router.POST("/offers", service.acceptOffer)
+	router.NoRoute(func(context *gin.Context) {
+		context.String(http.StatusNotFound, "404 page not found\n")
+	})
+	router.NoMethod(func(context *gin.Context) {
+		writeAPIError(context, http.StatusMethodNotAllowed, "method not allowed")
+	})
+	return router
+}
+
+func (service api) health(context *gin.Context) {
+	if err := service.db.WithContext(context.Request.Context()).Exec("SELECT 1").Error; err != nil {
+		log.Printf("health check database query failed: %v", err)
+		writeAPIError(context, http.StatusServiceUnavailable, "service unavailable")
+		return
+	}
+	context.Status(http.StatusNoContent)
+}
+
+func (service api) acceptOffer(context *gin.Context) {
+	request := context.Request
+	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
+		writeAPIError(context, http.StatusUnauthorized, "gateway client certificate is required")
+		return
+	}
+	request.Body = http.MaxBytesReader(context.Writer, request.Body, 1<<20)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	var input acceptOfferRequest
+	if err := decoder.Decode(&input); err != nil {
+		writeAPIError(context, http.StatusBadRequest, "request body must be a valid offer acceptance JSON object")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeAPIError(context, http.StatusBadRequest, "request body must contain exactly one JSON object")
+		return
+	}
+	if input.EventType != "OfferAcceptedByPartner" {
+		writeAPIError(context, http.StatusBadRequest, "eventType must be OfferAcceptedByPartner")
+		return
+	}
+	offerID, err := uuid.Parse(strings.TrimSpace(input.OfferID))
+	if err != nil {
+		writeAPIError(context, http.StatusBadRequest, "offerId must be a valid UUID")
+		return
+	}
+	partnerID, err := uuid.Parse(strings.TrimSpace(input.PartnerUserID))
+	if err != nil {
+		writeAPIError(context, http.StatusBadRequest, "partnerUserId must be a valid UUID")
+		return
+	}
+	result, err := acceptOffer(request.Context(), service.db, offerID, partnerID)
+	if errors.Is(err, errOfferNotAcceptable) {
+		writeAPIError(context, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		log.Printf("offer acceptance failed: %v", err)
+		writeAPIError(context, http.StatusInternalServerError, "unable to accept offer")
+		return
+	}
+	context.JSON(http.StatusOK, map[string]string{
+		"delivery_id": result.DeliveryID.String(),
+		"status":      "ASSIGNED",
+	})
+}
+
+func acceptOffer(ctx context.Context, database *gorm.DB, offerID, partnerID uuid.UUID) (acceptedOffer, error) {
+	var accepted acceptedOffer
+	err := database.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
+		var offer deliveryOffer
+		if err := transaction.
+			Where("offer_id = ? AND partner_user_id = ? AND status = ? AND expires_at > ?",
+				offerID, partnerID, "SENT", time.Now().UTC()).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			First(&offer).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errOfferNotAcceptable
+			}
+			return fmt.Errorf("load active offer: %w", err)
+		}
+		now := time.Now().UTC()
+		result := transaction.Model(&delivery{}).
+			Where("delivery_id = ? AND partner_user_id IS NULL AND status IN ?", offer.DeliveryID, []string{"REQUESTED", "MATCHING"}).
+			Updates(map[string]any{"partner_user_id": partnerID, "status": "ASSIGNED", "assigned_at": now})
+		if result.Error != nil {
+			return fmt.Errorf("assign delivery: %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return errOfferNotAcceptable
+		}
+		result = transaction.Model(&deliveryOffer{}).
+			Where("offer_id = ? AND status = ?", offerID, "SENT").
+			Updates(map[string]any{"status": "ACCEPTED", "responded_at": now})
+		if result.Error != nil {
+			return fmt.Errorf("accept delivery offer: %w", result.Error)
+		}
+		if result.RowsAffected != 1 {
+			return errOfferNotAcceptable
+		}
+		result = transaction.Model(&deliveryOffer{}).
+			Where("delivery_id = ? AND offer_id <> ? AND status = ?", offer.DeliveryID, offerID, "SENT").
+			Updates(map[string]any{"status": "CANCELLED", "responded_at": now})
+		if result.Error != nil {
+			return fmt.Errorf("cancel remaining delivery offers: %w", result.Error)
+		}
+		if err := createAssignmentOutboxEvents(transaction, offerID, offer.DeliveryID, partnerID, now); err != nil {
+			return err
+		}
+		accepted.DeliveryID = offer.DeliveryID
+		return nil
+	})
+	if err != nil {
+		return acceptedOffer{}, err
+	}
+	return accepted, nil
+}
+
+func createAssignmentOutboxEvents(
+	transaction *gorm.DB,
+	offerID, deliveryID, partnerID uuid.UUID,
+	occurredAt time.Time,
+) error {
+	payloads := []struct {
+		eventType string
+		payload   any
+	}{
+		{
+			eventType: "OfferAcceptedByPartner",
+			payload: map[string]any{
+				"eventType":     "OfferAcceptedByPartner",
+				"offerId":       offerID,
+				"partnerUserId": partnerID,
+			},
+		},
+		{
+			eventType: "DeliveryAssigned",
+			payload: map[string]any{
+				"eventType":     "DeliveryAssigned",
+				"deliveryId":    deliveryID,
+				"partnerUserId": partnerID,
+			},
+		},
+	}
+	for _, event := range payloads {
+		payload, err := json.Marshal(event.payload)
+		if err != nil {
+			return fmt.Errorf("serialize %s event: %w", event.eventType, err)
+		}
+		if err := transaction.Create(&outboxEvent{
+			EventID:       uuid.New(),
+			AggregateType: "delivery",
+			AggregateID:   deliveryID,
+			EventType:     event.eventType,
+			Payload:       jsonb(payload),
+			CreatedAt:     occurredAt,
+		}).Error; err != nil {
+			return fmt.Errorf("create %s outbox event: %w", event.eventType, err)
+		}
+	}
+	return nil
+}
+
+func writeAPIError(context *gin.Context, status int, message string) {
+	context.JSON(status, map[string]string{"error": message})
+}

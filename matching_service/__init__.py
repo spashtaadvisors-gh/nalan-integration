@@ -1,1 +1,0 @@
-"""Delivery partner matching worker."""
