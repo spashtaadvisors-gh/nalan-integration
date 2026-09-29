@@ -6,8 +6,12 @@ export KAFKA_ADMIN_SASL_PASSWORD='<<password>>'
 
 export KAFKA_DELIVERY_SERVICE_USERNAME=delivery-service
 export KAFKA_DELIVERY_SERVICE_PASSWORD='<<password>>'
+export KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME=outbox-events-service
+export KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD='<<password>>'
 export KAFKA_MATCHING_SERVICE_USERNAME=matching-service
 export KAFKA_MATCHING_SERVICE_PASSWORD='<<password>>'
+export KAFKA_PARTNER_SERVICE_USERNAME=partner-service
+export KAFKA_PARTNER_SERVICE_PASSWORD='<<password>>'
 
 export KAFKA_KEYSTORE_PASSWORD='jkskeystore'
 export KAFKA_KEY_PASSWORD='<<password>>'

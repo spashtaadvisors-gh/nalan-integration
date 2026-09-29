@@ -7,8 +7,16 @@ project_dir="$(cd -- "${script_dir}/.." && pwd)"
 docker rm --force \
   kafka-broker \
   kafka-ui \
+  redis \
   delivery-service \
-  matching-service >/dev/null 2>&1 || true
+  outbox-service \
+  matching-service \
+  partner-service >/dev/null 2>&1 || true
+
+docker build \
+  --tag redis:latest \
+  --file "${project_dir}/Docker/redis.Dockerfile" \
+  "$project_dir"
 
 docker build \
   --tag kafka-broker:latest \
@@ -22,10 +30,20 @@ docker build \
 
 docker build \
   --tag delivery-service:latest \
-  --file "${project_dir}/delivery_service/Dockerfile" \
+  --file "${project_dir}/Docker/delivery-service.Dockerfile" \
   "${project_dir}/delivery_service"
 
 docker build \
+  --tag outbox-service:latest \
+  --file "${project_dir}/Docker/outbox-service.Dockerfile" \
+  "${project_dir}/outbox_service"
+
+docker build \
   --tag matching-service:latest \
-  --file "${project_dir}/matching_service/Dockerfile" \
+  --file "${project_dir}/Docker/matching-service.Dockerfile" \
   "${project_dir}/matching_service"
+
+docker build \
+  --tag partner-service:latest \
+  --file "${project_dir}/Docker/partner-service.Dockerfile" \
+  "${project_dir}/partner_service"

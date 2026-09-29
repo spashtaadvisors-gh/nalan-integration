@@ -1,0 +1,485 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"database/sql/driver"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+type settings struct {
+	databaseURL           string
+	listenAddress         string
+	serverCertificateFile string
+	serverKeyFile         string
+	gatewayCAFile         string
+	gatewayDNSName        string
+}
+
+func loadSettings() (settings, error) {
+	value := settings{
+		databaseURL:           os.Getenv("DATABASE_URL"),
+		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
+		serverCertificateFile: os.Getenv("TLS_CERT_FILE"),
+		serverKeyFile:         os.Getenv("TLS_KEY_FILE"),
+		gatewayCAFile:         os.Getenv("TLS_CLIENT_CA_FILE"),
+		gatewayDNSName:        envOrDefault("GATEWAY_CLIENT_DNS_NAME", "websocket-gateway"),
+	}
+	for name, configured := range map[string]string{
+		"DATABASE_URL":       value.databaseURL,
+		"TLS_CERT_FILE":      value.serverCertificateFile,
+		"TLS_KEY_FILE":       value.serverKeyFile,
+		"TLS_CLIENT_CA_FILE": value.gatewayCAFile,
+	} {
+		if strings.TrimSpace(configured) == "" {
+			return settings{}, fmt.Errorf("%s is required", name)
+		}
+	}
+	return value, nil
+}
+
+func envOrDefault(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
+}
+
+type user struct {
+	UserID uuid.UUID `gorm:"column:user_id;type:uuid;primaryKey"`
+}
+
+func (user) TableName() string { return "users" }
+
+type delivery struct {
+	DeliveryID          uuid.UUID  `gorm:"column:delivery_id;type:uuid;primaryKey"`
+	CustomerUserID      uuid.UUID  `gorm:"column:customer_user_id;type:uuid;not null"`
+	PartnerUserID       *uuid.UUID `gorm:"column:partner_user_id;type:uuid"`
+	Status              string     `gorm:"column:status;type:delivery_status;not null"`
+	PickupContactName   string     `gorm:"column:pickup_contact_name;not null"`
+	PickupContactPhone  string     `gorm:"column:pickup_contact_phone;not null"`
+	PickupLine1         string     `gorm:"column:pickup_line1;not null"`
+	PickupLine2         *string    `gorm:"column:pickup_line2"`
+	PickupCity          string     `gorm:"column:pickup_city;not null"`
+	PickupState         *string    `gorm:"column:pickup_state"`
+	PickupPostalCode    *string    `gorm:"column:pickup_postal_code"`
+	PickupCountry       string     `gorm:"column:pickup_country;not null"`
+	PickupLatitude      float64    `gorm:"column:pickup_latitude;type:numeric(10,7);not null"`
+	PickupLongitude     float64    `gorm:"column:pickup_longitude;type:numeric(10,7);not null"`
+	DropoffContactName  string     `gorm:"column:dropoff_contact_name;not null"`
+	DropoffContactPhone string     `gorm:"column:dropoff_contact_phone;not null"`
+	DropoffLine1        string     `gorm:"column:dropoff_line1;not null"`
+	DropoffLine2        *string    `gorm:"column:dropoff_line2"`
+	DropoffCity         string     `gorm:"column:dropoff_city;not null"`
+	DropoffState        *string    `gorm:"column:dropoff_state"`
+	DropoffPostalCode   *string    `gorm:"column:dropoff_postal_code"`
+	DropoffCountry      string     `gorm:"column:dropoff_country;not null"`
+	DropoffLatitude     float64    `gorm:"column:dropoff_latitude;type:numeric(10,7);not null"`
+	DropoffLongitude    float64    `gorm:"column:dropoff_longitude;type:numeric(10,7);not null"`
+	RequestedAt         time.Time  `gorm:"column:requested_at;not null"`
+}
+
+func (delivery) TableName() string { return "deliveries" }
+
+type outboxEvent struct {
+	EventID       uuid.UUID `gorm:"column:event_id;type:uuid;primaryKey"`
+	AggregateType string    `gorm:"column:aggregate_type;not null"`
+	AggregateID   uuid.UUID `gorm:"column:aggregate_id;type:uuid;not null"`
+	EventType     string    `gorm:"column:event_type;not null"`
+	Payload       jsonb     `gorm:"column:payload;type:jsonb;not null"`
+	Published     bool      `gorm:"column:published;not null;default:false"`
+}
+
+func (outboxEvent) TableName() string { return "outbox_events" }
+
+type jsonb []byte
+
+func (value jsonb) Value() (driver.Value, error) {
+	if len(value) == 0 {
+		return nil, nil
+	}
+	return string(value), nil
+}
+
+func (value *jsonb) Scan(source any) error {
+	switch source := source.(type) {
+	case nil:
+		*value = nil
+	case string:
+		*value = append((*value)[:0], source...)
+	case []byte:
+		*value = append((*value)[:0], source...)
+	default:
+		return fmt.Errorf("cannot scan %T into jsonb", source)
+	}
+	return nil
+}
+
+type address struct {
+	Line1      string   `json:"line1"`
+	Line2      *string  `json:"line2"`
+	City       string   `json:"city"`
+	State      *string  `json:"state"`
+	PostalCode *string  `json:"postalCode"`
+	Country    string   `json:"country"`
+	Latitude   *float64 `json:"latitude"`
+	Longitude  *float64 `json:"longitude"`
+}
+
+type locationDetails struct {
+	ContactName  string  `json:"contactName"`
+	ContactPhone string  `json:"contactPhone"`
+	Address      address `json:"address"`
+}
+
+type createDeliveryRequest struct {
+	Pickup  locationDetails `json:"pickup"`
+	Dropoff locationDetails `json:"dropoff"`
+}
+
+func (request createDeliveryRequest) validate() error {
+	if err := request.Pickup.validate("pickup"); err != nil {
+		return err
+	}
+	return request.Dropoff.validate("dropoff")
+}
+
+func (details locationDetails) validate(label string) error {
+	if strings.TrimSpace(details.ContactName) == "" {
+		return fmt.Errorf("%s.contactName is required", label)
+	}
+	if len(details.ContactName) > 200 {
+		return fmt.Errorf("%s.contactName must be at most 200 characters", label)
+	}
+	if strings.TrimSpace(details.ContactPhone) == "" {
+		return fmt.Errorf("%s.contactPhone is required", label)
+	}
+	if len(details.ContactPhone) > 30 {
+		return fmt.Errorf("%s.contactPhone must be at most 30 characters", label)
+	}
+	if strings.TrimSpace(details.Address.Line1) == "" || len(details.Address.Line1) > 255 {
+		return fmt.Errorf("%s.address.line1 is required and must be at most 255 characters", label)
+	}
+	if details.Address.Line2 != nil && len(*details.Address.Line2) > 255 {
+		return fmt.Errorf("%s.address.line2 must be at most 255 characters", label)
+	}
+	if strings.TrimSpace(details.Address.City) == "" || len(details.Address.City) > 100 {
+		return fmt.Errorf("%s.address.city is required and must be at most 100 characters", label)
+	}
+	if details.Address.State != nil && len(*details.Address.State) > 100 {
+		return fmt.Errorf("%s.address.state must be at most 100 characters", label)
+	}
+	if details.Address.PostalCode != nil && len(*details.Address.PostalCode) > 20 {
+		return fmt.Errorf("%s.address.postalCode must be at most 20 characters", label)
+	}
+	if strings.TrimSpace(details.Address.Country) == "" || len(details.Address.Country) > 100 {
+		return fmt.Errorf("%s.address.country is required and must be at most 100 characters", label)
+	}
+	if details.Address.Latitude == nil || *details.Address.Latitude < -90 || *details.Address.Latitude > 90 {
+		return fmt.Errorf("%s.address.latitude must be between -90 and 90", label)
+	}
+	if details.Address.Longitude == nil || *details.Address.Longitude < -180 || *details.Address.Longitude > 180 {
+		return fmt.Errorf("%s.address.longitude must be between -180 and 180", label)
+	}
+	return nil
+}
+
+type deliveryEvent struct {
+	EventType       string             `json:"eventType"`
+	EventID         uuid.UUID          `json:"event_id"`
+	DeliveryID      uuid.UUID          `json:"delivery_id"`
+	OccurredAt      time.Time          `json:"occurred_at"`
+	Version         int                `json:"version"`
+	CustomerID      uuid.UUID          `json:"customer_id"`
+	Status          string             `json:"status"`
+	Pickup          locationDetails    `json:"pickup"`
+	Dropoff         locationDetails    `json:"dropoff"`
+	PickupLocation  map[string]float64 `json:"pickup_location"`
+	DropoffLocation map[string]float64 `json:"dropoff_location"`
+}
+
+type api struct {
+	db *gorm.DB
+}
+
+func newRouter(service api) *gin.Engine {
+	router := gin.New()
+	router.Use(gin.Recovery())
+	router.RedirectTrailingSlash = false
+	router.RedirectFixedPath = false
+	router.HandleMethodNotAllowed = true
+	router.GET("/healthz", service.health)
+	router.POST("/delivery", service.createDelivery)
+	router.NoRoute(func(context *gin.Context) {
+		context.String(http.StatusNotFound, "404 page not found\n")
+	})
+	router.NoMethod(func(context *gin.Context) {
+		writeError(context, http.StatusMethodNotAllowed, "method not allowed")
+	})
+	return router
+}
+
+func (service api) health(context *gin.Context) {
+	if err := service.db.WithContext(context.Request.Context()).Exec("SELECT 1").Error; err != nil {
+		log.Printf("health check database query failed: %v", err)
+		writeError(context, http.StatusServiceUnavailable, "service unavailable")
+		return
+	}
+	context.Status(http.StatusNoContent)
+}
+
+func (service api) createDelivery(context *gin.Context) {
+	request := context.Request
+	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
+		writeError(context, http.StatusUnauthorized, "gateway client certificate is required")
+		return
+	}
+
+	customerID, err := uuid.Parse(strings.TrimSpace(request.Header.Get("X-User-Id")))
+	if err != nil {
+		writeError(context, http.StatusUnauthorized, "X-User-Id must be a valid UUID")
+		return
+	}
+	if err := validateRoles(request.Header.Get("X-User-Roles")); err != nil {
+		writeError(context, http.StatusForbidden, err.Error())
+		return
+	}
+
+	var input createDeliveryRequest
+	request.Body = http.MaxBytesReader(context.Writer, request.Body, 1<<20)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeError(context, http.StatusBadRequest, "request body must be a valid delivery JSON object")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(context, http.StatusBadRequest, "request body must contain exactly one JSON object")
+		return
+	}
+	if err := input.validate(); err != nil {
+		writeError(context, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	now := time.Now().UTC()
+	deliveryID := uuid.New()
+	eventID := uuid.New()
+	eventPayload, err := json.Marshal(deliveryEvent{
+		EventType:  "DeliveryRequested",
+		EventID:    eventID,
+		DeliveryID: deliveryID,
+		OccurredAt: now,
+		Version:    0,
+		CustomerID: customerID,
+		Status:     "REQUESTED",
+		Pickup:     input.Pickup,
+		Dropoff:    input.Dropoff,
+		PickupLocation: map[string]float64{
+			"latitude":  *input.Pickup.Address.Latitude,
+			"longitude": *input.Pickup.Address.Longitude,
+		},
+		DropoffLocation: map[string]float64{
+			"latitude":  *input.Dropoff.Address.Latitude,
+			"longitude": *input.Dropoff.Address.Longitude,
+		},
+	})
+	if err != nil {
+		log.Printf("delivery event serialization failed: %v", err)
+		writeError(context, http.StatusInternalServerError, "unable to create delivery")
+		return
+	}
+
+	record := toDelivery(deliveryID, customerID, now, input)
+	event := outboxEvent{
+		EventID:       eventID,
+		AggregateType: "delivery",
+		AggregateID:   deliveryID,
+		EventType:     "DeliveryRequested",
+		Payload:       jsonb(eventPayload),
+	}
+	err = service.db.WithContext(request.Context()).Transaction(func(transaction *gorm.DB) error {
+		var existing user
+		if err := transaction.Select("user_id").First(&existing, "user_id = ?", customerID).Error; err != nil {
+			return err
+		}
+		if err := transaction.Create(&record).Error; err != nil {
+			return err
+		}
+		return transaction.Create(&event).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		writeError(context, http.StatusUnauthorized, "requesting user does not exist")
+		return
+	}
+	if err != nil {
+		log.Printf("delivery persistence failed: %v", err)
+		writeError(context, http.StatusInternalServerError, "unable to create delivery")
+		return
+	}
+
+	context.JSON(http.StatusCreated, map[string]string{
+		"delivery_id": deliveryID.String(),
+		"status":      "REQUESTED",
+	})
+}
+
+func validateRoles(header string) error {
+	roles := strings.Split(header, ",")
+	hasCustomerRole := false
+	for _, role := range roles {
+		switch strings.TrimSpace(role) {
+		case "customer":
+			hasCustomerRole = true
+		case "delivery_partner":
+		case "":
+			return errors.New("X-User-Roles must include the customer role")
+		default:
+			return errors.New("X-User-Roles contains an unsupported role")
+		}
+	}
+	if !hasCustomerRole {
+		return errors.New("customer role is required to create a delivery")
+	}
+	return nil
+}
+
+func toDelivery(deliveryID, customerID uuid.UUID, requestedAt time.Time, input createDeliveryRequest) delivery {
+	pickup := input.Pickup
+	dropoff := input.Dropoff
+	return delivery{
+		DeliveryID:          deliveryID,
+		CustomerUserID:      customerID,
+		Status:              "REQUESTED",
+		PickupContactName:   pickup.ContactName,
+		PickupContactPhone:  pickup.ContactPhone,
+		PickupLine1:         pickup.Address.Line1,
+		PickupLine2:         pickup.Address.Line2,
+		PickupCity:          pickup.Address.City,
+		PickupState:         pickup.Address.State,
+		PickupPostalCode:    pickup.Address.PostalCode,
+		PickupCountry:       pickup.Address.Country,
+		PickupLatitude:      *pickup.Address.Latitude,
+		PickupLongitude:     *pickup.Address.Longitude,
+		DropoffContactName:  dropoff.ContactName,
+		DropoffContactPhone: dropoff.ContactPhone,
+		DropoffLine1:        dropoff.Address.Line1,
+		DropoffLine2:        dropoff.Address.Line2,
+		DropoffCity:         dropoff.Address.City,
+		DropoffState:        dropoff.Address.State,
+		DropoffPostalCode:   dropoff.Address.PostalCode,
+		DropoffCountry:      dropoff.Address.Country,
+		DropoffLatitude:     *dropoff.Address.Latitude,
+		DropoffLongitude:    *dropoff.Address.Longitude,
+		RequestedAt:         requestedAt,
+	}
+}
+
+func writeError(context *gin.Context, status int, message string) {
+	context.JSON(status, map[string]string{"error": message})
+}
+
+func newServerTLSConfig(value settings) (*tls.Config, error) {
+	serverCertificate, err := tls.LoadX509KeyPair(value.serverCertificateFile, value.serverKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load delivery service TLS certificate and key: %w", err)
+	}
+	caPEM, err := os.ReadFile(value.gatewayCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read gateway client CA file: %w", err)
+	}
+	clientCAs := x509.NewCertPool()
+	if !clientCAs.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("gateway client CA file contains no valid certificates")
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCertificate},
+		ClientCAs:    clientCAs,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) == 0 {
+				return errors.New("gateway client certificate is required")
+			}
+			if err := state.PeerCertificates[0].VerifyHostname(value.gatewayDNSName); err != nil {
+				return fmt.Errorf("gateway client certificate must identify %q: %w", value.gatewayDNSName, err)
+			}
+			return nil
+		},
+	}, nil
+}
+
+func openDatabase(databaseURL string) (*gorm.DB, error) {
+	database, err := gorm.Open(postgres.Open(databaseURL), &gorm.Config{})
+	if err != nil {
+		return nil, fmt.Errorf("connect to database: %w", err)
+	}
+	return database, nil
+}
+
+func run(ctx context.Context) error {
+	value, err := loadSettings()
+	if err != nil {
+		return err
+	}
+	database, err := openDatabase(value.databaseURL)
+	if err != nil {
+		return err
+	}
+	sqlDatabase, err := database.DB()
+	if err != nil {
+		return fmt.Errorf("get database connection pool: %w", err)
+	}
+	defer sqlDatabase.Close()
+
+	tlsConfig, err := newServerTLSConfig(value)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{
+		Addr:              value.listenAddress,
+		Handler:           newRouter(api{db: database}),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		TLSConfig:         tlsConfig,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownContext); err != nil {
+			log.Printf("HTTP server shutdown failed: %v", err)
+		}
+	}()
+	log.Printf("delivery API listening with gateway mTLS on %s", value.listenAddress)
+	if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serve delivery API: %w", err)
+	}
+	return nil
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}

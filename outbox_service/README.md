@@ -1,0 +1,52 @@
+# Outbox service
+
+`outbox-service` polls the PostgreSQL `outbox_events` table for rows with
+`published = false`. It publishes each event payload to the Kafka topic named
+by `event_type`, using `aggregate_id` as the Kafka key. `DeliveryRequested`
+events are published to `delivery-events`. A row is marked published and
+receives `published_at` only after Kafka acknowledges the message. The publish
+and database update use a row-locking transaction with `SKIP LOCKED` so
+multiple worker instances can share the queue.
+
+Delivery is at least once: if Kafka accepts an event but the database
+transaction fails before it commits, that event may be published again.
+Consumers should deduplicate using `event_id` in the payload.
+
+## Configuration
+
+Required:
+
+```text
+DATABASE_URL
+KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME
+KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD
+```
+
+Optional:
+
+```text
+KAFKA_ENDPOINT=kafka:9092
+KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt
+OUTBOX_POLL_INTERVAL=2s
+OUTBOX_BATCH_SIZE=50
+```
+
+Kafka connections use SASL_SSL with SCRAM-SHA-512 and verify the broker
+certificate using `KAFKA_SSL_CA_FILE`. The outbox principal is authorized to
+write to and describe topics under the `delivery.` prefix and the
+`delivery-events` topic. Configure broker credentials and ACLs with
+`scripts/start-kafka-container.sh` and `scripts/configure-kafka-acls.sh`.
+Pre-create the event topics with `scripts/create-kafka-topics.py` before
+starting the worker.
+
+Build from the repository root:
+
+```sh
+docker build \
+  --tag outbox-service:latest \
+  --file Docker/outbox-service.Dockerfile \
+  outbox_service
+```
+
+Use `scripts/start-outbox-service.sh` to run the service with read-only CA
+mounting and the configured database URL.

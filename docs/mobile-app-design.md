@@ -8,12 +8,12 @@ keeping delivery state consistent:
 1. Match a new delivery request with available delivery partners within a
    one-mile pickup radius.
 2. Ingest delivery-partner location pings, process them asynchronously, and
-   persist the latest location.
+   maintain the latest location in Redis GEO.
 3. Push delivery-status and location changes to connected mobile clients in
    real time.
 4. Use Kafka as the durable event backbone between services.
-5. Use PostgreSQL as the source of truth for delivery state and the latest
-   delivery-partner location.
+5. Use PostgreSQL as the source of truth for user, partner, delivery, offer,
+   and payment records. Use Redis GEO for current partner locations.
 
 One mile is `1,609.344` meters. The radius must be applied to the pickup
 coordinate, not to the customer's or partner's formatted address.
@@ -28,24 +28,26 @@ flowchart LR
     gateway[API gateway and authentication]
     ws[WebSocket gateway]
     delivery[Delivery service]
-    matching[Delivery matching service<br/>H3 candidate generation]
+    matching[Delivery matching service]
     optimizer[Batch optimizer<br/>Google OR-Tools]
-    ingest[Location ingestion service]
-    locationdb[Location database updater]
+    ingest[Location Service / ingestion]
+    tracking[Tracking Service]
 
     subgraph kafka[Kafka cluster]
-        requested[(delivery.requested.v1)]
-        locations[(partner.location.v1)]
-        locationUpdated[(partner.location.updated.v1)]
-        statusUpdated[(delivery.status.updated.v1)]
-        assigned[(delivery.assigned.v1)]
-        dlq[(Dead-letter topics)]
+        deliveryEvents[(delivery-events)]
+        partnerLocation[(partner-location)]
+        partnerStatus[(partner-status)]
+        paymentEvents[(payment-events)]
     end
 
-    subgraph postgres[PostgreSQL with PostGIS]
-        deliverydb[(Deliveries and outbox)]
-        partnerdb[(Latest partner locations)]
+    subgraph postgres[PostgreSQL]
+        users[(users and user_addresses)]
+        partners[(delivery_partners)]
+        deliveries[(deliveries and delivery_offers)]
+        payments[(payments)]
+        outbox[(outbox_events and delivery_event_audit)]
     end
+    redis[(Redis GEO<br/>latest partner locations)]
 
     customer -->|HTTPS commands| gateway
     partner -->|HTTPS commands and location pings| gateway
@@ -54,28 +56,42 @@ flowchart LR
 
     gateway --> delivery
     gateway --> ingest
-    delivery -->|transactional write| deliverydb
-    deliverydb -->|outbox publisher| requested
-    delivery -->|status events| statusUpdated
+    delivery -->|transactional write| deliveries
+    delivery --> users
+    delivery --> partners
+    delivery --> payments
+    delivery -->|transactional event write| outbox
+    outbox -->|outbox publisher| deliveryEvents
 
-    requested --> matching
-    matching -->|H3 cell lookup plus exact distance check| partnerdb
+    deliveryEvents --> delivery
+    deliveryEvents --> matching
+    deliveryEvents --> analytics[Analytics Service]
+    deliveryEvents --> notify[Notification Service]
+    deliveryEvents --> paymentService[Payment Service]
+    deliveryEvents --> query[Delivery Query Service]
+    deliveryEvents --> customerTracking[Customer Tracking Service]
+    matching -->|delivery lifecycle and assignment events| deliveryEvents
     matching -->|candidate requests and partners| optimizer
     optimizer -->|optimized assignments| matching
-    matching -->|offers and assignment| assigned
-    assigned --> delivery
-    assigned --> ws
 
-    ingest -->|validated ping| locations
-    locations --> locationdb
-    locationdb -->|idempotent upsert| partnerdb
-    locationdb --> locationUpdated
-    locationUpdated --> ws
-    statusUpdated --> ws
-
-    delivery -.->|failed messages| dlq
-    matching -.->|failed messages| dlq
-    locationdb -.->|failed messages| dlq
+    partner -->|GPS updates| partnerLocation
+    partner -->|delivery lifecycle updates| deliveryEvents
+    ingest --> partnerLocation
+    partnerLocation --> tracking
+    partnerLocation --> analytics
+    ingest -->|GEOADD / freshness metadata| redis
+    matching -->|nearby partner lookup| redis
+    customerTracking --> ws
+    tracking --> ws
+    notify --> ws
+    partnerStatus --> matching
+    partnerStatus --> analytics
+    paymentService -->|payment/outbox transaction| payments
+    paymentService --> outbox
+    outbox -->|outbox publisher| paymentEvents
+    paymentEvents --> finance[Finance Service]
+    paymentEvents --> analytics
+    paymentEvents --> notify
 ```
 
 ### Request and event paths
@@ -87,7 +103,8 @@ flowchart LR
 | Services to Kafka | Kafka producers | Durable asynchronous events and fan-out |
 | Kafka to services | Kafka consumers | Matching, location persistence, and real-time updates |
 | WebSocket gateway to mobile apps | WebSocket | Low-latency delivery status, offers, and partner location updates |
-| Services to PostgreSQL | PostgreSQL transactions | Delivery state, latest locations, outbox, and idempotency records |
+| Services to PostgreSQL | PostgreSQL transactions | Users, addresses, delivery partners, deliveries, offers, payments, event outbox, and delivery event audit |
+| Location Service to Redis | Redis GEO | Latest partner coordinates and location freshness |
 
 Kafka is used for asynchronous work and fan-out. Synchronous APIs should
 return only after the owning service has durably written the command or
@@ -99,18 +116,17 @@ transaction. Services do not write directly to another service's tables.
 
 **Responsibility**
 
-- Consume `delivery.requested` events.
-- Use Uber H3 to find eligible partners in the pickup cell and progressively
-  larger neighbor rings when no match is found within the current radius.
-- Apply an exact geodesic distance check after the H3 lookup; H3 cells are a
-  candidate index, not the final distance decision.
-- Filter by `is_available`, location freshness, partner capabilities, and
-  package constraints.
+- Consume `DeliveryRequested` events from `delivery-events`; the Partner
+  Service owns availability and location state in Redis.
+- Query Redis GEO for nearby partners and enforce location freshness and the
+  configured pickup radius.
+- Filter by partner availability, partner lifecycle status, capabilities,
+  and package constraints.
 - Add eligible requests and partners to a short rolling batch for the
   Google OR-Tools optimizer.
 - Apply OR-Tools assignments using concurrency-safe database operations.
-- Publish `delivery.offer.created`, `delivery.assigned`, or
-  `delivery.matching.failed`.
+- Publish lifecycle and assignment events such as `OfferSentToPartner`,
+  `DeliveryAssigned`, and `OfferExpired` to `delivery-events`.
 
 ### Batch optimization with Google OR-Tools
 
@@ -120,10 +136,10 @@ should flush a batch when either the batch window expires or the batch reaches
 its maximum size.
 
 ```text
-delivery requests + fresh partner locations
+delivery requests + fresh Redis GEO locations
                  |
                  v
-       H3 candidate generation
+       nearby partner lookup
                  |
                  v
        exact distance/travel-time matrix
@@ -150,64 +166,38 @@ quality while respecting:
 - Optional delivery time windows.
 - A penalty for partner idle distance and request reassignment.
 
-Use H3 to reduce the candidate graph before invoking OR-Tools. Do not create a
-fully connected request-to-partner matrix at scale. Travel-time estimates can
-initially use straight-line distance with a configurable speed factor; replace
-them with a routing provider when measured accuracy requires it.
+Use a radius-limited Redis GEO lookup to reduce the candidate graph before
+invoking OR-Tools. Do not create a fully connected request-to-partner matrix
+at scale. Travel-time estimates can initially use straight-line distance with
+a configurable speed factor; replace them with a routing provider when
+measured accuracy requires it.
 
-The solver may return no assignment for a request. Leave that request pending,
-expand the H3 search tier according to policy, or route it to a fallback
-nearest-partner matcher. OR-Tools results are recommendations until committed
-by the matching service's conditional transaction.
+The solver may return no assignment for a request. Leave it in the appropriate
+non-terminal delivery state, expand the search radius according to policy, or
+route it to a fallback nearest-partner matcher. OR-Tools results are
+recommendations until committed by the matching service's conditional
+transaction.
 
-**H3 matching algorithm**
+**Nearby-partner matching**
 
-1. Select an H3 resolution whose cells are small enough for the product's
-   matching precision. Use the same resolution for partner locations and
-   pickup requests; make the resolution configurable.
-2. Convert the pickup latitude/longitude to an H3 cell with
-   `latLngToCell`.
-3. Search the origin cell and neighboring cells with `gridDisk`. The initial
-   search must cover the one-mile target, and the service must use a
-   configured distance tier such as `1, 3, 5, 10, 25` km rather than assuming
-   that an H3 ring is exactly one mile.
-4. Query partners whose stored `h3_cell` is in the selected cell set, are
-   available, and have a fresh location.
-5. Verify candidates with exact distance in meters and discard candidates
-   outside the current tier. Sort by exact distance before creating offers.
-6. If no candidates remain, expand to the next tier and repeat until a
-   configured maximum radius is reached. The response/event should include
-   the selected radius tier and whether it was an expanded match.
+1. Read the pickup latitude and longitude from the delivery record.
+2. Query Redis GEO for candidates within the current configured radius, using
+   the delivery request's pickup coordinate.
+3. Filter candidates using Redis availability and location freshness, the
+   partner's PostgreSQL lifecycle status, and any vehicle or package
+   constraints.
+4. Sort the candidates by distance before creating offers. If no candidates
+   remain, expand the radius according to policy up to the configured maximum.
+5. Include the selected radius tier and whether the match used an expanded
+   radius in the relevant delivery event payload.
 
-```sql
-SELECT partner_id,
-       ST_Distance(location, ST_SetSRID(ST_MakePoint(:pickup_lng, :pickup_lat), 4326)::geography) AS distance_m
-FROM delivery_partner_locations
-WHERE h3_cell = ANY(:candidate_h3_cells)
-  AND is_available = true
-  AND location IS NOT NULL
-  AND captured_at >= now() - :location_freshness
-  AND ST_DWithin(
-        location,
-        ST_SetSRID(ST_MakePoint(:pickup_lng, :pickup_lat), 4326)::geography,
-        :current_radius_m
-      )
-ORDER BY distance_m
-LIMIT :candidate_limit;
-```
-
-The one-mile tier is `1,609.344` meters. Because H3 boundaries do not match a
-circle, the cell set must cover the entire tier and the exact distance filter
-must remain in place. Do not match solely on shared H3 cells.
-
-When a partner moves to another cell, the location consumer upserts the new
-cell atomically with the coordinates. A stale partner must not be eligible
-even if its last H3 cell is nearby. Cache H3 neighbor sets by
-`(origin_cell, radius_tier, resolution)` where useful, but treat PostgreSQL
-availability and freshness as authoritative.
+The one-mile tier is `1,609.344` meters. Redis GEO is the current-location
+lookup, not the source of truth for delivery or partner lifecycle records.
+Location freshness and real-time availability are maintained by the Location
+Service and partner-status consumers, respectively.
 
 The assignment update must be conditional, for example
-`WHERE status = 'pending' AND assigned_partner_id IS NULL`. This prevents two
+`WHERE status = 'MATCHING' AND partner_user_id IS NULL`. This prevents two
 matching workers from assigning the same request. A retry must be safe and
 must not create a second assignment.
 
@@ -220,24 +210,27 @@ assignment.
 **Responsibility**
 
 - Authenticate location-ping requests from delivery partners.
-- Validate latitude, longitude, timestamp, accuracy, and partner identity.
-- Publish each accepted ping to `partner.location.v1`.
-- Consume that topic and upsert the partner's latest location in PostgreSQL.
-- Publish `partner.location.updated.v1` after the database write succeeds.
+- Validate latitude, longitude, timestamp, and authenticated partner identity.
+- Update the partner's latest location in Redis GEO and publish accepted
+  pings to `partner-location`.
+- Make the location events available to matching, tracking, and analytics
+  consumers.
 
-The mobile client should send a `ping_id` generated per device event,
-`partner_id`, coordinates, `captured_at`, `accuracy_m`, and a monotonic
-`sequence`. The database update must reject an older sequence or timestamp so
+The mobile client should send `partnerId`, `latitude`, `longitude`, and
+`timestamp` as shown in the `partner-location` example. The Location Service
+should retain timestamp/freshness metadata and reject older updates so
 out-of-order Kafka delivery cannot move a partner backwards in time.
 
-The ingestion API should acknowledge a ping after Kafka accepts it, not after a
-database write. The consumer uses manual offset commits and retries transient
-database failures. Invalid messages go to `partner.location.dlq.v1` with the
-validation reason.
+The ingestion API should acknowledge a ping after Kafka accepts it and the
+current location has been recorded in Redis GEO. Retry transient Redis or
+Kafka failures without acknowledging an unrecorded update.
+Invalid messages should be routed to the team's configured operational
+failure handling with the validation reason. Do not create a separate
+application Kafka topic for this path.
 
-Location data is high volume. Retain the latest location in the primary table
-and optionally retain historical points in a partitioned table with a defined
-retention period. Do not use WebSocket delivery as the persistence mechanism.
+Location data is high volume. Redis GEO holds the latest location for matching
+and tracking; define an explicit retention policy for any separately retained
+location history. Do not use WebSocket delivery as the persistence mechanism.
 
 ### 3. WebSocket Gateway
 
@@ -245,59 +238,59 @@ retention period. Do not use WebSocket delivery as the persistence mechanism.
 
 - Authenticate the mobile connection and authorize subscriptions by
   `delivery_id` and user role.
-- Consume delivery and location events from Kafka.
+- Deliver updates forwarded by the Customer Tracking and Tracking consumers
+  to authorized client connections.
 - Fan out events only to clients subscribed to the affected delivery.
 - Send a connection snapshot or replay point after reconnect.
 - Remove stale connections and expose connection/lag metrics.
 
 The gateway is stateless. Multiple instances share no in-memory ownership;
-each instance consumes the relevant Kafka consumer group and sends events to
-its own connected clients. Kafka consumer groups must be designed so that
-every gateway instance receives the events needed by its local subscribers.
-If a single shared group is used, use a routing layer or a shared broker
-(such as Redis) for cross-instance fan-out. A simpler option is for every
-gateway instance to use a distinct group and filter locally, at the cost of
-additional Kafka reads.
+the Customer Tracking and Tracking consumers forward relevant Kafka events to
+the gateway instances with subscribed clients. Use a routing layer or shared
+broker (such as Redis) for cross-instance fan-out so every gateway instance
+can deliver updates to its local subscribers.
 
 Recommended client messages:
 
 ```text
 client -> server: subscribe { delivery_id, access_token }
 server -> client: delivery.snapshot { version, delivery, latest_partner_location }
-server -> client: delivery.status.updated { event_id, delivery_id, status, version }
-server -> client: partner.location.updated { event_id, delivery_id, lat, lng, captured_at }
+server -> client: delivery event { eventType, deliveryId, timestamp, ... }
+server -> client: partner location { partnerId, latitude, longitude, timestamp }
 server -> client: error { code, message }
 ```
 
-Every event includes `event_id`, `delivery_id`, `occurred_at`, and a monotonic
-`version`. Clients discard an event whose version is not newer than the last
-one rendered. On reconnect, the client fetches a snapshot over HTTPS and then
+Delivery event payloads should include a unique event identifier and timestamp;
+delivery state can be refreshed from the Delivery Query Service after a
+reconnect. On reconnect, the client fetches a snapshot over HTTPS and then
 resubscribes; this makes missed WebSocket messages recoverable.
 
 ### 4. Kafka cluster
 
 Kafka is the reliable transport, not the system of record. Use replication
 factor three in production, `acks=all`, idempotent producers, and explicit
-consumer groups. Enable retries with bounded backoff and dead-letter topics.
+consumer groups. Enable retries with bounded backoff and operational failure
+handling without adding application topics to the four-topic design.
 
-Suggested topics:
+The canonical application Kafka topic names are exactly these four:
+`delivery-events`, `partner-location`, `partner-status`, and
+`payment-events`. Event types are message values within these topics, not
+additional topics. Do not use the former dotted, version-suffixed topic names.
 
-| Topic | Producer | Consumers | Partition key |
-| --- | --- | --- | --- |
-| `delivery.requested.v1` | Delivery Service | Matching Service | `delivery_id` |
-| `delivery.offer.created.v1` | Matching Service | Delivery Service, WebSocket Gateway | `delivery_id` |
-| `delivery.partner_notifications.v1` | Matching Service | Delivery Service | `delivery_id` |
-| `delivery.assigned.v1` | Matching/Delivery Service | WebSocket Gateway, notifications | `delivery_id` |
-| `delivery.status.updated.v1` | Delivery Service | WebSocket Gateway, analytics | `delivery_id` |
-| `partner.location.v1` | Location Ingestion API | Location DB updater | `partner_id` |
-| `partner.location.updated.v1` | Location DB updater | WebSocket Gateway, matching cache | `partner_id` |
-| `*.dlq.v1` | Failed consumers | Operations/replay tooling | original key |
+| Topic | Purpose and events | Producers | Consumers | Key |
+| --- | --- | --- | --- | --- |
+| `delivery-events` | Delivery lifecycle and assignment: `DeliveryRequested`, `OfferSentToPartner`, `OfferAcceptedByPartner`, `OfferRejectedByPartner`, `OfferExpired`, `DeliveryAssigned`, `PartnerArrivedAtPickup`, `ItemPickedUp`, `PartnerArrivedAtDropoff`, `ItemDelivered`, `DeliveryCancelled`, `DeliveryFailed` | Delivery Service, Matching Service, Driver App Service | Notification Service, Analytics Service, Payment Service, Customer Tracking Service, Delivery Query Service | `deliveryId` |
+| `partner-location` | Real-time GPS updates | Driver Mobile App, Location Service | Matching Service, Tracking Service, Analytics Service | `partnerId` |
+| `partner-status` | Availability: `PartnerOnline`, `PartnerOffline`, `PartnerAvailable`, `PartnerBusy` | Driver App, Assignment Service | Matching Service, Analytics Service | `partnerId` |
+| `payment-events` | Payment processing and payouts: `PaymentAuthorized`, `PaymentCaptured`, `PaymentFailed`, `PartnerPayoutInitiated`, `PartnerPayoutCompleted`, `RefundIssued` | Payment Service | Finance Service, Analytics Service, Notification Service | `deliveryId` |
 
-Partitioning by `delivery_id` preserves status order for a delivery. Location
-events are partitioned by `partner_id` to preserve per-partner order. Use a
-schema registry with backward-compatible versioned schemas (Avro or Protobuf)
-and include the producer service, `event_id`, `trace_id`, and schema version in
-the envelope.
+Partition each topic by its listed key to preserve per-delivery or
+per-partner ordering. Use a schema registry with backward-compatible schemas
+and include an event identifier, timestamp, producer service, trace identifier,
+and schema version in event envelopes. The event type and payload fields are
+topic-specific; for example, `delivery-events` carries `eventType`,
+`deliveryId`, and `timestamp`, while `partner-location` carries `partnerId`,
+`latitude`, `longitude`, and `timestamp`.
 
 To avoid the dual-write problem, services that update PostgreSQL and publish an
 event must write an outbox row in the same transaction. An outbox publisher
@@ -306,118 +299,94 @@ idempotent because Kafka delivery is at least once.
 
 ## PostgreSQL data model
 
-Use PostgreSQL with the PostGIS extension. Keep identity/profile data in the
-existing profiles domain, but give each service ownership of its tables.
+The authoritative schema is [postgres-ddl.sql](../Docker/postgres-ddl.sql).
+Use these DDL tables and relationships; live partner GPS positions are stored
+in Redis GEO and are not a PostgreSQL table in this schema.
 
-```sql
-CREATE EXTENSION IF NOT EXISTS postgis;
+| Table | Role and key fields |
+| --- | --- |
+| `users` | User identity and contact data; `user_id` is the primary key. |
+| `user_addresses` | Saved user addresses and coordinates; `address_id` is the primary key and `user_id` references `users`. |
+| `delivery_partners` | Partner profile, vehicle type, lifecycle status, rating, and completed-delivery count; `user_id` references `users`. |
+| `deliveries` | Delivery lifecycle, customer and optional partner references, pickup/dropoff contacts and coordinates, fees, and lifecycle timestamps. `delivery_id` is the primary key. |
+| `delivery_offers` | Partner offers and their `SENT`, `ACCEPTED`, `REJECTED`, or `EXPIRED` status; references `deliveries` and `delivery_partners`. |
+| `payments` | One payment record per delivery, customer, amount, and payment status; `delivery_id` is unique. |
+| `outbox_events` | Events written transactionally with service-owned state; tracks aggregate, event type, JSON payload, and publication state. |
+| `delivery_event_audit` | Delivery event history with event type and JSON payload; references `deliveries`. |
 
-CREATE TABLE customers (
-  customer_id uuid PRIMARY KEY,
-  first_name text NOT NULL,
-  last_name text NOT NULL,
-  home_address text NOT NULL,
-  phone_number text,
-  email_id text,
-  payment_id text,
-  is_delivery_partner boolean NOT NULL DEFAULT false
-);
+The DDL defines `delivery_status` (`REQUESTED`, `MATCHING`, `ASSIGNED`,
+`PICKED_UP`, `DELIVERED`, `CANCELLED`, `FAILED`), `partner_status`
+(`ACTIVE`, `OFFLINE`, `SUSPENDED`), `offer_status` (`SENT`, `ACCEPTED`,
+`REJECTED`, `EXPIRED`, `CANCELLED`), `payment_status` (`PENDING`, `AUTHORIZED`,
+`CAPTURED`, `FAILED`, `REFUNDED`), and `vehicle_type` (`BICYCLE`,
+`MOTORCYCLE`, `CAR`, `VAN`). Real-time online/available/busy states are
+represented by `partner-status` events, not by adding values to the DDL's
+partner lifecycle enum.
 
-CREATE TABLE deliveries (
-  id uuid PRIMARY KEY,
-  customer_id uuid NOT NULL,
-  assigned_partner_id uuid,
-  status text NOT NULL CHECK (status IN
-    ('pending', 'matching', 'offered', 'assigned', 'picked_up', 'delivered', 'cancelled')),
-  pickup_address text NOT NULL,
-  pickup_location geography(Point, 4326) NOT NULL,
-  dropoff_address text NOT NULL,
-  dropoff_location geography(Point, 4326) NOT NULL,
-  weight_in_lb double precision NOT NULL DEFAULT 0,
-  delivery_fee numeric(10, 2) NOT NULL DEFAULT 0,
-  special_instructions text NOT NULL DEFAULT '',
-  status_version bigint NOT NULL DEFAULT 0,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
+The DDL has no dedicated payout table; persist payout records separately if
+they are required, while publishing payout lifecycle events through
+`payment-events`. Delivery transitions without dedicated timestamp columns
+can be retained in `delivery_event_audit`.
 
-CREATE INDEX deliveries_status_idx ON deliveries (status);
-
-CREATE TABLE delivery_partner_locations (
-  partner_id uuid PRIMARY KEY,
-  location geography(Point, 4326) NOT NULL,
-  h3_cell text NOT NULL,
-  accuracy_m double precision,
-  captured_at timestamptz NOT NULL,
-  sequence bigint NOT NULL,
-  is_available boolean NOT NULL DEFAULT false,
-  updated_at timestamptz NOT NULL DEFAULT now()
-);
-
-CREATE INDEX partner_locations_geo_idx
-  ON delivery_partner_locations USING gist (location);
-
-CREATE INDEX partner_locations_h3_idx
-  ON delivery_partner_locations (h3_cell)
-  WHERE is_available = true;
-
-CREATE TABLE processed_events (
-  consumer_name text NOT NULL,
-  event_id uuid NOT NULL,
-  processed_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (consumer_name, event_id)
-);
-
-CREATE TABLE outbox_events (
-  id uuid PRIMARY KEY,
-  aggregate_type text NOT NULL,
-  aggregate_id uuid NOT NULL,
-  event_type text NOT NULL,
-  payload jsonb NOT NULL,
-  created_at timestamptz NOT NULL DEFAULT now(),
-  published_at timestamptz
-);
-```
-
-The current web application stores latitude and longitude as separate
-floating-point columns. During migration, retain those columns for API
-compatibility, backfill PostGIS `geography(Point, 4326)`, and make PostGIS the
-authoritative field for radius queries.
+Delivery status changes, offer writes, and payment changes should use
+PostgreSQL transactions and write corresponding event records to
+`outbox_events` where an event must be published. The outbox publisher emits
+events to the appropriate Kafka topic and marks them published. Record
+delivery-specific event history in `delivery_event_audit`. Consumers must
+remain idempotent; the current DDL does not define a generic
+`processed_events` table.
 
 ## End-to-end flows
 
 ### Creating and matching a delivery
 
 1. The mobile client submits a delivery request to the Delivery Service.
-2. The service validates coordinates, writes `pending` state and an outbox row
+2. The service validates coordinates, writes `REQUESTED` state and an outbox row
    in one transaction, then returns the request ID.
-3. The outbox publisher emits `delivery.requested.v1`.
-4. Matching consumes the event, queries available locations within 1,609.344
-   meters, and creates a bounded offer.
-5. A partner accepts through the Delivery Service. A conditional transaction
-   changes the request to `assigned` and writes `delivery.assigned.v1`.
+3. The outbox publisher emits `DeliveryRequested` to `delivery-events`.
+4. Matching consumes the event, queries available locations within
+   1,609.344 meters in Redis GEO, and publishes offer lifecycle events to
+   `delivery-events`.
+5. A partner accepts through the Matching Service. A conditional transaction
+   updates the delivery and `delivery_offers` records and publishes
+   `DeliveryAssigned` to `delivery-events`.
 6. The WebSocket Gateway delivers the assignment to authorized customer and
    partner connections.
 
 ### Partner location update
 
-1. The partner sends an authenticated ping with a unique `ping_id`.
-2. Location Ingestion validates it and publishes `partner.location.v1`.
-3. The location consumer deduplicates and upserts only newer coordinates.
-4. It writes `partner.location.updated.v1` through the outbox pattern.
-5. The WebSocket Gateway sends the latest location to subscribers for the
-   partner's active delivery.
+1. The partner sends an authenticated ping with `partnerId`, coordinates, and
+   `timestamp`.
+2. Location Ingestion validates it, updates the partner's latest Redis GEO
+   position, and publishes to `partner-location`, rejecting older coordinates.
+4. Tracking and Analytics consume location events; the WebSocket Gateway sends
+   the latest location to subscribers for the partner's active delivery.
 
 ### Delivery status update
 
 1. An authorized client or partner calls the Delivery Service.
-2. The service validates the allowed state transition and increments
-   `status_version` in one transaction.
-3. It writes `delivery.status.updated.v1` to the outbox.
-4. The WebSocket Gateway consumes the event and broadcasts it to the
-   delivery's subscribers.
-5. Clients use `status_version` and reconnect snapshots to tolerate duplicate
-   or missed messages.
+2. The service validates the allowed state transition and updates the delivery
+   status in one transaction.
+3. It writes the event to `outbox_events` and publishes the corresponding
+   lifecycle event to `delivery-events`.
+4. Customer Tracking, Delivery Query, and Notification consumers process the
+   event; the WebSocket Gateway broadcasts updates to the delivery's
+   subscribers.
+5. Consumers and clients tolerate duplicate or missed messages using event
+   identifiers and reconnect snapshots.
+
+### Partner status update
+
+1. The Driver App or Assignment Service publishes `PartnerOnline`,
+   `PartnerOffline`, `PartnerAvailable`, or `PartnerBusy` to `partner-status`.
+2. Matching consumes the event to update its availability view; Analytics
+   consumes it for reporting.
+
+### Payment update
+
+1. The Payment Service updates the `payments` record and publishes the
+   corresponding payment or payout event to `payment-events`.
+2. Finance, Analytics, and Notification consumers process the event.
 
 ## Reliability, security, and operations
 
@@ -427,7 +396,7 @@ authoritative field for radius queries.
 - Apply rate limits and maximum payload sizes to location pings. Reject
   impossible coordinates and stale pings according to a documented policy.
 - Use correlation IDs across HTTP, Kafka, database, and WebSocket logs.
-- Monitor Kafka consumer lag, outbox age, DLQ depth, matching latency, location
+- Monitor Kafka consumer lag, outbox age, message failures, matching latency, location
   freshness, database connection saturation, WebSocket connections, and event
   delivery latency.
 - Alert when an active partner location is older than the freshness threshold,
@@ -446,6 +415,7 @@ authoritative field for radius queries.
 Each service should have its own repository/module, container image, health
 checks, configuration, Kafka consumer groups, and database migration ownership.
 For an initial deployment, the services may share one PostgreSQL cluster and
-Kafka cluster, but should still use separate database schemas and credentials.
+Kafka cluster, but should still use separate credentials and enforce
+service-level table ownership and access controls.
 Scale the Matching Service by Kafka partitions and the Location Ingestion
 Service by request rate; scale WebSocket Gateway instances by connection count.
