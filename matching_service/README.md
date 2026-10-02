@@ -11,15 +11,16 @@ outbox-service.
 
 ## Redis data contract
 
-The partner service owns partner availability and location state in Redis. The
-matching service only reads that state and never subscribes to partner status
-events or changes Redis partner state. The partner service must maintain:
+The Location Service owns location state in Redis, while partner-status
+consumers own availability state. The matching service only reads that state
+and never updates Redis partner state. The Location Service and status
+consumer maintain:
 
-- A GEO set (default key `partner-locations`) with partner UUIDs as members and
-  their latest longitude/latitude as coordinates.
+- A GEO set (default key `routerunner:partners:locations`) with partner UUIDs
+  as members and their latest longitude/latitude as coordinates.
 - A hash (default key `partner-location-updated-at`) mapping partner UUIDs to
-  Unix timestamps in milliseconds. Locations older than
-  `PARTNER_LOCATION_MAX_AGE` are ignored.
+  UTC RFC3339 timestamps (legacy Unix-millisecond values are also accepted).
+  Locations older than `PARTNER_LOCATION_MAX_AGE` are ignored.
 - An availability set (default key `available-partners`) containing currently
   available partner UUIDs.
 

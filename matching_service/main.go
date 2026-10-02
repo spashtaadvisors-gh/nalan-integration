@@ -53,7 +53,7 @@ func loadSettings() (settings, error) {
 		serverKeyFile:         os.Getenv("TLS_KEY_FILE"),
 		gatewayCAFile:         os.Getenv("TLS_CLIENT_CA_FILE"),
 		gatewayDNSName:        envOrDefault("GATEWAY_CLIENT_DNS_NAME", "websocket-gateway"),
-		locationKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "partner-locations"),
+		locationKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
 		locationTimestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
 		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
 		locationMaxAge:        2 * time.Minute,

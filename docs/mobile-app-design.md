@@ -30,7 +30,7 @@ flowchart LR
     delivery[Delivery service]
     matching[Delivery matching service]
     optimizer[Batch optimizer<br/>Google OR-Tools]
-    ingest[Location Service / ingestion]
+    ingest[Location Service]
     tracking[Tracking Service]
 
     subgraph kafka[Kafka cluster]
@@ -55,7 +55,6 @@ flowchart LR
     partner <-->|WebSocket offers and delivery updates| ws
 
     gateway --> delivery
-    gateway --> ingest
     delivery -->|transactional write| deliveries
     delivery --> users
     delivery --> partners
@@ -74,9 +73,9 @@ flowchart LR
     matching -->|candidate requests and partners| optimizer
     optimizer -->|optimized assignments| matching
 
-    partner -->|GPS updates| partnerLocation
+    gateway -->|validated GPS events; key=delivery_partner_id| partnerLocation
     partner -->|delivery lifecycle updates| deliveryEvents
-    ingest --> partnerLocation
+    partnerLocation --> ingest
     partnerLocation --> tracking
     partnerLocation --> analytics
     ingest -->|GEOADD / freshness metadata| redis
@@ -205,25 +204,25 @@ The service may notify the nearest candidates sequentially or notify a bounded
 batch. The offer must have an expiration time; an expired offer is not an
 assignment.
 
-### 2. Location Ingestion Service
+### 2. Location Service
 
 **Responsibility**
 
-- Authenticate location-ping requests from delivery partners.
-- Validate latitude, longitude, timestamp, and authenticated partner identity.
-- Update the partner's latest location in Redis GEO and publish accepted
-  pings to `partner-location`.
-- Make the location events available to matching, tracking, and analytics
-  consumers.
+- Consume validated location pings from `partner-location` and update the
+  partner's latest location in Redis GEO.
 
-The mobile client should send `partnerId`, `latitude`, `longitude`, and
-`timestamp` as shown in the `partner-location` example. The Location Service
-should retain timestamp/freshness metadata and reject older updates so
+The upstream authenticated ingestion path validates latitude, longitude,
+timestamp, and partner identity before publishing. The Kafka record key is
+`delivery_partner_id`; its JSON value contains
+`partnerId`, `latitude`, `longitude`, and an RFC3339 `timestamp`. The
+`partnerId` must match the key. The Location Service writes the latest
+coordinates and timestamp atomically to Redis and commits the Kafka offset
+only after that write succeeds. Equal or older timestamps are ignored so
 out-of-order Kafka delivery cannot move a partner backwards in time.
-
-The ingestion API should acknowledge a ping after Kafka accepts it and the
-current location has been recorded in Redis GEO. Retry transient Redis or
-Kafka failures without acknowledging an unrecorded update.
+The Redis GEO index is `routerunner:partners:locations`; its member is
+`partnerId`, and its GEO coordinates are longitude followed by latitude. The
+`partner-location-updated-at` hash stores each partner's latest UTC timestamp
+at nanosecond precision for matching freshness checks.
 Invalid messages should be routed to the team's configured operational
 failure handling with the validation reason. Do not create a separate
 application Kafka topic for this path.
@@ -236,24 +235,57 @@ location history. Do not use WebSocket delivery as the persistence mechanism.
 
 **Responsibility**
 
-- Authenticate the mobile connection and authorize subscriptions by
-  `delivery_id` and user role.
-- Deliver updates forwarded by the Customer Tracking and Tracking consumers
-  to authorized client connections.
-- Fan out events only to clients subscribed to the affected delivery.
-- Send a connection snapshot or replay point after reconnect.
-- Remove stale connections and expose connection/lag metrics.
+- Authenticate the mobile connection using the access token in the
+  `Authorization: Bearer <token>` handshake header. Resolve `user_id` and
+  `device_session_id` from the active, unrevoked `mobile_sessions` row; never
+  accept either identity from the app. Revalidate the session on heartbeat so
+  revoked or expired sessions are disconnected.
+- Assign a new `connection_id` per socket and maintain live connections in
+  Redis for lookup by connection, user, and device session.
+- Refresh expiring connection records with WebSocket heartbeat pongs and
+  remove records when sockets disconnect or their device session is revoked.
+- Serve `/healthz` and require PostgreSQL and Redis to be healthy at startup.
 
-The gateway is stateless. Multiple instances share no in-memory ownership;
-the Customer Tracking and Tracking consumers forward relevant Kafka events to
-the gateway instances with subscribed clients. Use a routing layer or shared
-broker (such as Redis) for cross-instance fan-out so every gateway instance
-can deliver updates to its local subscribers.
+The gateway assigns a fresh `connection_id` to each accepted WebSocket. On
+connect, it writes a Redis hash at
+`routerunner:ws:connection:<connection_id>` containing `connection_id`,
+`user_id`, `device_session_id`, `gateway_url`, `connected_at`, and
+`last_seen_at`. The hash
+expires after 90 seconds and is refreshed on WebSocket pong heartbeats. Sorted
+set indexes at `routerunner:ws:user:<user_id>` and
+`routerunner:ws:session:<device_session_id>` support lookup by account or
+revocable device session; entries are removed on disconnect and expired
+entries are pruned on lookup. Override the key prefix with
+`REDIS_CONNECTION_PREFIX`.
+
+The Notification Service consumes `delivery-events`, looks up each recipient's
+live connection IDs in the Redis user index, and reads each connection's
+`gateway_url` to call the owning gateway instance. Offer and delivery
+notifications are posted to `/offers` or `/delivery` using mutual TLS. The
+gateway verifies that the connection ID still belongs to the requested user
+before writing the event to the socket. Events carry `delivery_partner_id` and
+`customer_id` so notification routing does not require a PostgreSQL lookup.
+
+The gateway accepts WebSocket upgrades at `/ws` and exposes `/healthz`. It
+requires PostgreSQL and Redis at startup and serves TLS directly. Configure
+`DATABASE_URL`, `REDIS_URL`, `TLS_CERT_FILE`, and `TLS_KEY_FILE`; set
+`LISTEN_ADDR` to override `:8443`. Browser-originated connections are rejected
+unless their exact origins are configured in `WEBSOCKET_ALLOWED_ORIGINS`
+(comma-separated). Native mobile clients without an `Origin` header can
+connect normally. Each successful handshake receives a
+`connection.established` message with its server-generated `connection_id`.
+
+The gateway is stateless across instances; the Redis connection registry is
+shared. Connection lookup indexes identify which clients a future fan-out
+router must reach, but do not by themselves deliver messages across gateway
+instances. Delivery subscriptions, snapshot/replay, event fan-out, and
+connection/lag metrics remain follow-up functionality. A shared broker or
+routing layer is needed for multi-instance event fan-out.
 
 Recommended client messages:
 
 ```text
-client -> server: subscribe { delivery_id, access_token }
+client -> server: subscribe { delivery_id }
 server -> client: delivery.snapshot { version, delivery, latest_partner_location }
 server -> client: delivery event { eventType, deliveryId, timestamp, ... }
 server -> client: partner location { partnerId, latitude, longitude, timestamp }
@@ -280,7 +312,7 @@ additional topics. Do not use the former dotted, version-suffixed topic names.
 | Topic | Purpose and events | Producers | Consumers | Key |
 | --- | --- | --- | --- | --- |
 | `delivery-events` | Delivery lifecycle and assignment: `DeliveryRequested`, `OfferSentToPartner`, `OfferAcceptedByPartner`, `OfferRejectedByPartner`, `OfferExpired`, `DeliveryAssigned`, `PartnerArrivedAtPickup`, `ItemPickedUp`, `PartnerArrivedAtDropoff`, `ItemDelivered`, `DeliveryCancelled`, `DeliveryFailed` | Delivery Service, Matching Service, Driver App Service | Notification Service, Analytics Service, Payment Service, Customer Tracking Service, Delivery Query Service | `deliveryId` |
-| `partner-location` | Real-time GPS updates | Driver Mobile App, Location Service | Matching Service, Tracking Service, Analytics Service | `partnerId` |
+| `partner-location` | Real-time GPS updates | API Gateway / Location Ingestion | Location Service, Matching Service, Tracking Service, Analytics Service | `delivery_partner_id` (partner ID) |
 | `partner-status` | Availability: `PartnerOnline`, `PartnerOffline`, `PartnerAvailable`, `PartnerBusy` | Driver App, Assignment Service | Matching Service, Analytics Service | `partnerId` |
 | `payment-events` | Payment processing and payouts: `PaymentAuthorized`, `PaymentCaptured`, `PaymentFailed`, `PartnerPayoutInitiated`, `PartnerPayoutCompleted`, `RefundIssued` | Payment Service | Finance Service, Analytics Service, Notification Service | `deliveryId` |
 
@@ -290,7 +322,8 @@ and include an event identifier, timestamp, producer service, trace identifier,
 and schema version in event envelopes. The event type and payload fields are
 topic-specific; for example, `delivery-events` carries `eventType`,
 `deliveryId`, and `timestamp`, while `partner-location` carries `partnerId`,
-`latitude`, `longitude`, and `timestamp`.
+`latitude`, `longitude`, and `timestamp`; its Kafka record key is the
+`delivery_partner_id`.
 
 To avoid the dual-write problem, services that update PostgreSQL and publish an
 event must write an outbox row in the same transaction. An outbox publisher
@@ -357,8 +390,9 @@ remain idempotent; the current DDL does not define a generic
 
 1. The partner sends an authenticated ping with `partnerId`, coordinates, and
    `timestamp`.
-2. Location Ingestion validates it, updates the partner's latest Redis GEO
-   position, and publishes to `partner-location`, rejecting older coordinates.
+2. The Location Service consumes the keyed event from `partner-location`,
+   atomically updates the partner's latest Redis GEO position and freshness
+   timestamp, and ignores equal or older coordinates.
 4. Tracking and Analytics consume location events; the WebSocket Gateway sends
    the latest location to subscribers for the partner's active delivery.
 
@@ -418,4 +452,4 @@ For an initial deployment, the services may share one PostgreSQL cluster and
 Kafka cluster, but should still use separate credentials and enforce
 service-level table ownership and access controls.
 Scale the Matching Service by Kafka partitions and the Location Ingestion
-Service by request rate; scale WebSocket Gateway instances by connection count.
+Service by request rate; scale WebSocket Gateway instances by connection count.

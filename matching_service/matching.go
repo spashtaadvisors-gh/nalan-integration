@@ -206,14 +206,14 @@ func (service matchingService) matchDelivery(ctx context.Context, event delivery
 			}
 			return fmt.Errorf("read location freshness for partner %s: %w", partnerID, err)
 		}
-		timestamp, err := strconv.ParseInt(updatedAt, 10, 64)
+		capturedAt, err := parseLocationTimestamp(updatedAt)
 		if err != nil {
 			return fmt.Errorf("invalid location timestamp for partner %s: %w", partnerID, err)
 		}
-		capturedAt := time.UnixMilli(timestamp)
 		if capturedAt.After(now.Add(30*time.Second)) || now.Sub(capturedAt) > service.config.locationMaxAge {
 			continue
 		}
+
 		nearby = append(nearby, nearbyPartner{ID: partnerID, Distance: location.Dist})
 	}
 	if len(nearby) == 0 {
@@ -265,6 +265,17 @@ func filterEligible(candidates []nearbyPartner, qualified map[uuid.UUID]struct{}
 		}
 	}
 	return result
+}
+
+func parseLocationTimestamp(value string) (time.Time, error) {
+	if timestamp, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		return timestamp, nil
+	}
+	timestamp, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("timestamp must be RFC3339 or Unix milliseconds: %w", err)
+	}
+	return time.UnixMilli(timestamp), nil
 }
 
 func (service matchingService) persistOffers(ctx context.Context, deliveryID uuid.UUID, candidates []nearbyPartner) error {

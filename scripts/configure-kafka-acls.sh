@@ -11,6 +11,10 @@ container_name=${1:?Kafka container name is required}
 : "${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}"
 : "${KAFKA_MATCHING_SERVICE_USERNAME:?KAFKA_MATCHING_SERVICE_USERNAME is required}"
 : "${KAFKA_PARTNER_SERVICE_USERNAME:?KAFKA_PARTNER_SERVICE_USERNAME is required}"
+: "${KAFKA_LOCATION_SERVICE_USERNAME:?KAFKA_LOCATION_SERVICE_USERNAME is required}"
+: "${KAFKA_LOCATION_SERVICE_PASSWORD:?KAFKA_LOCATION_SERVICE_PASSWORD is required}"
+: "${KAFKA_NOTIFICATION_SERVICE_USERNAME:?KAFKA_NOTIFICATION_SERVICE_USERNAME is required}"
+: "${KAFKA_NOTIFICATION_SERVICE_PASSWORD:?KAFKA_NOTIFICATION_SERVICE_PASSWORD is required}"
 
 admin_jaas_config="org.apache.kafka.common.security.scram.ScramLoginModule required username=\"${KAFKA_ADMIN_SASL_USERNAME}\" password=\"${KAFKA_ADMIN_SASL_PASSWORD}\";"
 admin_client_properties="$(printf '%s\n' \
@@ -118,7 +122,41 @@ for acl_attempt in $(seq 1 30); do
       --bootstrap-server kafka:9092 \
       --command-config /tmp/admin-client.properties \
       --add --allow-principal "User:${KAFKA_PARTNER_SERVICE_USERNAME}" \
-      --operation READ --operation DESCRIBE --group partner-service; then
+      --operation READ --operation DESCRIBE --group partner-service \
+    && docker exec "$container_name" /opt/kafka/bin/kafka-configs.sh \
+      --bootstrap-server kafka:9092 \
+      --command-config /tmp/admin-client.properties \
+      --alter \
+      --add-config "SCRAM-SHA-512=[password=${KAFKA_LOCATION_SERVICE_PASSWORD}]" \
+      --entity-type users \
+      --entity-name "$KAFKA_LOCATION_SERVICE_USERNAME" \
+    && docker exec "$container_name" /opt/kafka/bin/kafka-acls.sh \
+      --bootstrap-server kafka:9092 \
+      --command-config /tmp/admin-client.properties \
+      --add --allow-principal "User:${KAFKA_LOCATION_SERVICE_USERNAME}" \
+      --operation READ --operation DESCRIBE --topic partner-location \
+    && docker exec "$container_name" /opt/kafka/bin/kafka-acls.sh \
+      --bootstrap-server kafka:9092 \
+      --command-config /tmp/admin-client.properties \
+      --add --allow-principal "User:${KAFKA_LOCATION_SERVICE_USERNAME}" \
+      --operation READ --operation DESCRIBE --group location-service \
+    && docker exec "$container_name" /opt/kafka/bin/kafka-configs.sh \
+      --bootstrap-server kafka:9092 \
+      --command-config /tmp/admin-client.properties \
+      --alter \
+      --add-config "SCRAM-SHA-512=[password=${KAFKA_NOTIFICATION_SERVICE_PASSWORD}]" \
+      --entity-type users \
+      --entity-name "$KAFKA_NOTIFICATION_SERVICE_USERNAME" \
+    && docker exec "$container_name" /opt/kafka/bin/kafka-acls.sh \
+      --bootstrap-server kafka:9092 \
+      --command-config /tmp/admin-client.properties \
+      --add --allow-principal "User:${KAFKA_NOTIFICATION_SERVICE_USERNAME}" \
+      --operation READ --operation DESCRIBE --topic delivery-events \
+    && docker exec "$container_name" /opt/kafka/bin/kafka-acls.sh \
+      --bootstrap-server kafka:9092 \
+      --command-config /tmp/admin-client.properties \
+      --add --allow-principal "User:${KAFKA_NOTIFICATION_SERVICE_USERNAME}" \
+      --operation READ --operation DESCRIBE --group delivery-notifications; then
     return 0
   fi
 

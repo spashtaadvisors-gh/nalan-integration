@@ -1,0 +1,694 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	defaultListenAddress = ":8443"
+	defaultRedisPrefix   = "routerunner:ws"
+	connectionTTL        = 90 * time.Second
+	pingInterval         = 25 * time.Second
+	pongTimeout          = 60 * time.Second
+	maxMessageSize       = 16 * 1024
+)
+
+type settings struct {
+	listenAddress             string
+	databaseURL               string
+	redisURL                  string
+	redisPrefix               string
+	certFile                  string
+	keyFile                   string
+	notificationCAFile        string
+	notificationClientDNSName string
+	gatewayInstanceURL        string
+	allowedOrigins            map[string]struct{}
+}
+
+func loadSettings() (settings, error) {
+	cfg := settings{
+		listenAddress:             envOrDefault("LISTEN_ADDR", defaultListenAddress),
+		databaseURL:               strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		redisURL:                  strings.TrimSpace(os.Getenv("REDIS_URL")),
+		redisPrefix:               envOrDefault("REDIS_CONNECTION_PREFIX", defaultRedisPrefix),
+		certFile:                  strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
+		keyFile:                   strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
+		notificationCAFile:        strings.TrimSpace(os.Getenv("NOTIFICATION_CLIENT_CA_FILE")),
+		notificationClientDNSName: envOrDefault("NOTIFICATION_CLIENT_DNS_NAME", "notification-service"),
+		gatewayInstanceURL:        strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
+		allowedOrigins:            make(map[string]struct{}),
+	}
+	for name, value := range map[string]string{
+		"DATABASE_URL":                cfg.databaseURL,
+		"REDIS_URL":                   cfg.redisURL,
+		"TLS_CERT_FILE":               cfg.certFile,
+		"TLS_KEY_FILE":                cfg.keyFile,
+		"NOTIFICATION_CLIENT_CA_FILE": cfg.notificationCAFile,
+		"GATEWAY_INSTANCE_URL":        cfg.gatewayInstanceURL,
+	} {
+		if value == "" {
+			return settings{}, fmt.Errorf("%s is required", name)
+		}
+	}
+	if (cfg.certFile == "") != (cfg.keyFile == "") {
+		return settings{}, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")
+	}
+	instanceURL, err := url.Parse(cfg.gatewayInstanceURL)
+	if err != nil || instanceURL.Scheme != "https" || instanceURL.Host == "" ||
+		instanceURL.User != nil || instanceURL.RawQuery != "" || instanceURL.Fragment != "" ||
+		(instanceURL.Path != "" && instanceURL.Path != "/") {
+		return settings{}, errors.New("GATEWAY_INSTANCE_URL must be an HTTPS origin without a path, query, or fragment")
+	}
+	for _, origin := range strings.Split(os.Getenv("WEBSOCKET_ALLOWED_ORIGINS"), ",") {
+		if origin = strings.TrimSpace(origin); origin != "" {
+			cfg.allowedOrigins[origin] = struct{}{}
+		}
+	}
+	return cfg, nil
+}
+
+func envOrDefault(name, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+		return value
+	}
+	return fallback
+}
+
+type identity struct {
+	UserID          string `json:"user_id"`
+	DeviceSessionID string `json:"device_session_id"`
+}
+
+type sessionAuthenticator interface {
+	Authenticate(context.Context, string) (identity, error)
+	ValidateSession(context.Context, identity) error
+}
+
+type postgresAuthenticator struct {
+	db *sql.DB
+}
+
+func (a postgresAuthenticator) Authenticate(ctx context.Context, token string) (identity, error) {
+	tokenHash := sha256.Sum256([]byte(token))
+	var result identity
+	err := a.db.QueryRowContext(ctx, `
+		SELECT ms.user_id, ms.id
+		FROM mobile_sessions AS ms
+		INNER JOIN trusted_mobile_devices AS device ON device.id = ms.device_id
+		WHERE ms.token_hash = $1
+		  AND ms.revoked_at IS NULL
+		  AND ms.expires_at > NOW()
+		  AND device.revoked_at IS NULL
+		LIMIT 1
+	`, hex.EncodeToString(tokenHash[:])).Scan(&result.UserID, &result.DeviceSessionID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return identity{}, errInvalidToken
+		}
+		return identity{}, fmt.Errorf("look up mobile session: %w", err)
+	}
+	return result, nil
+}
+
+func (a postgresAuthenticator) ValidateSession(ctx context.Context, current identity) error {
+	var active bool
+	err := a.db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM mobile_sessions AS ms
+			INNER JOIN trusted_mobile_devices AS device ON device.id = ms.device_id
+			WHERE ms.id = $1
+			  AND ms.user_id = $2
+			  AND ms.revoked_at IS NULL
+			  AND ms.expires_at > NOW()
+			  AND device.revoked_at IS NULL
+		)
+	`, current.DeviceSessionID, current.UserID).Scan(&active)
+	if err != nil {
+		return fmt.Errorf("validate mobile session: %w", err)
+	}
+	if !active {
+		return errInvalidToken
+	}
+	return nil
+}
+
+type connectionRecord struct {
+	ConnectionID    string    `json:"connection_id"`
+	UserID          string    `json:"user_id"`
+	DeviceSessionID string    `json:"device_session_id"`
+	GatewayURL      string    `json:"gateway_url"`
+	ConnectedAt     time.Time `json:"connected_at"`
+	LastSeenAt      time.Time `json:"last_seen_at"`
+}
+
+type connectionRegistry interface {
+	Register(context.Context, connectionRecord, time.Duration) error
+	Refresh(context.Context, connectionRecord, time.Duration) error
+	Remove(context.Context, connectionRecord) error
+	FindByUser(context.Context, string) ([]connectionRecord, error)
+	FindBySession(context.Context, string) ([]connectionRecord, error)
+}
+
+type redisRegistry struct {
+	client      *redis.Client
+	prefix      string
+	instanceURL string
+}
+
+func (r redisRegistry) connectionKey(connectionID string) string {
+	return r.prefix + ":connection:" + connectionID
+}
+
+func (r redisRegistry) userIndexKey(userID string) string {
+	return r.prefix + ":user:" + userID
+}
+
+func (r redisRegistry) sessionIndexKey(sessionID string) string {
+	return r.prefix + ":session:" + sessionID
+}
+
+func (r redisRegistry) Register(ctx context.Context, record connectionRecord, ttl time.Duration) error {
+	return r.write(ctx, record, ttl, false)
+}
+
+func (r redisRegistry) Refresh(ctx context.Context, record connectionRecord, ttl time.Duration) error {
+	return r.write(ctx, record, ttl, true)
+}
+
+func (r redisRegistry) write(ctx context.Context, record connectionRecord, ttl time.Duration, requireExisting bool) error {
+	if record.GatewayURL == "" {
+		record.GatewayURL = r.instanceURL
+	}
+	expiry := time.Now().Add(ttl).UnixMilli()
+	action := "register"
+	if requireExisting {
+		action = "refresh"
+	}
+	script := redis.NewScript(`
+		if ARGV[1] == "refresh" and redis.call("EXISTS", KEYS[1]) == 0 then
+			return 0
+		end
+		if ARGV[1] == "register" then
+			redis.call("HSET", KEYS[1],
+				"connection_id", ARGV[2],
+				"user_id", ARGV[3],
+				"device_session_id", ARGV[4],
+				"gateway_url", ARGV[5],
+				"connected_at", ARGV[6],
+				"last_seen_at", ARGV[7])
+		else
+			redis.call("HSET", KEYS[1], "last_seen_at", ARGV[7])
+		end
+		redis.call("PEXPIRE", KEYS[1], ARGV[8])
+		redis.call("ZADD", KEYS[2], ARGV[9], ARGV[2])
+		redis.call("ZADD", KEYS[3], ARGV[9], ARGV[2])
+		redis.call("PEXPIRE", KEYS[2], ARGV[10])
+		redis.call("PEXPIRE", KEYS[3], ARGV[10])
+		return 1
+	`)
+	result, err := script.Run(ctx, r.client,
+		[]string{r.connectionKey(record.ConnectionID), r.userIndexKey(record.UserID), r.sessionIndexKey(record.DeviceSessionID)},
+		action, record.ConnectionID, record.UserID, record.DeviceSessionID,
+		record.GatewayURL,
+		record.ConnectedAt.UTC().Format(time.RFC3339Nano),
+		record.LastSeenAt.UTC().Format(time.RFC3339Nano),
+		ttl.Milliseconds(), expiry, (ttl + time.Minute).Milliseconds(),
+	).Int()
+	if err != nil {
+		return fmt.Errorf("write connection to Redis: %w", err)
+	}
+	if result == 0 {
+		return errors.New("connection record expired before heartbeat")
+	}
+	return nil
+}
+
+func (r redisRegistry) Remove(ctx context.Context, record connectionRecord) error {
+	_, err := r.client.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+		pipe.Del(ctx, r.connectionKey(record.ConnectionID))
+		pipe.ZRem(ctx, r.userIndexKey(record.UserID), record.ConnectionID)
+		pipe.ZRem(ctx, r.sessionIndexKey(record.DeviceSessionID), record.ConnectionID)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("remove connection from Redis: %w", err)
+	}
+	return nil
+}
+
+func (r redisRegistry) FindByUser(ctx context.Context, userID string) ([]connectionRecord, error) {
+	return r.find(ctx, r.userIndexKey(userID))
+}
+
+func (r redisRegistry) FindBySession(ctx context.Context, sessionID string) ([]connectionRecord, error) {
+	return r.find(ctx, r.sessionIndexKey(sessionID))
+}
+
+func (r redisRegistry) find(ctx context.Context, indexKey string) ([]connectionRecord, error) {
+	now := time.Now().UnixMilli()
+	if err := r.client.ZRemRangeByScore(ctx, indexKey, "-inf", fmt.Sprint(now)).Err(); err != nil {
+		return nil, fmt.Errorf("prune expired Redis connection index: %w", err)
+	}
+	ids, err := r.client.ZRange(ctx, indexKey, 0, -1).Result()
+	if err != nil {
+		return nil, fmt.Errorf("read Redis connection index: %w", err)
+	}
+	records := make([]connectionRecord, 0, len(ids))
+	for _, id := range ids {
+		values, err := r.client.HGetAll(ctx, r.connectionKey(id)).Result()
+		if err != nil {
+			return nil, fmt.Errorf("read Redis connection %s: %w", id, err)
+		}
+		if len(values) == 0 {
+			if err := r.client.ZRem(ctx, indexKey, id).Err(); err != nil {
+				return nil, fmt.Errorf("remove stale Redis connection index entry: %w", err)
+			}
+			continue
+		}
+		connectedAt, err := time.Parse(time.RFC3339Nano, values["connected_at"])
+		if err != nil {
+			return nil, fmt.Errorf("parse connected_at for connection %s: %w", id, err)
+		}
+		lastSeenAt, err := time.Parse(time.RFC3339Nano, values["last_seen_at"])
+		if err != nil {
+			return nil, fmt.Errorf("parse last_seen_at for connection %s: %w", id, err)
+		}
+		records = append(records, connectionRecord{
+			ConnectionID: id, UserID: values["user_id"], DeviceSessionID: values["device_session_id"],
+			GatewayURL:  values["gateway_url"],
+			ConnectedAt: connectedAt, LastSeenAt: lastSeenAt,
+		})
+	}
+	return records, nil
+}
+
+type gateway struct {
+	authenticator             sessionAuthenticator
+	registry                  connectionRegistry
+	origins                   map[string]struct{}
+	instanceURL               string
+	notificationClientDNSName string
+	mu                        sync.Mutex
+	writeMu                   sync.Mutex
+	connections               map[string]*websocket.Conn
+}
+
+func newGateway(auth sessionAuthenticator, registry connectionRegistry, origins map[string]struct{}, instanceURL ...string) *gateway {
+	gatewayURL := ""
+	clientDNSName := "notification-service"
+	if len(instanceURL) > 0 {
+		gatewayURL = strings.TrimRight(instanceURL[0], "/")
+	}
+	if len(instanceURL) > 1 && strings.TrimSpace(instanceURL[1]) != "" {
+		clientDNSName = strings.TrimSpace(instanceURL[1])
+	}
+	return &gateway{
+		authenticator:             auth,
+		registry:                  registry,
+		origins:                   origins,
+		instanceURL:               gatewayURL,
+		notificationClientDNSName: clientDNSName,
+		connections:               make(map[string]*websocket.Conn),
+	}
+}
+
+func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if err := redisClient.Ping(ctx).Err(); err != nil {
+			http.Error(w, "Redis unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /ws", g.serveWebSocket)
+	mux.HandleFunc("POST /offers", g.serveNotification)
+	mux.HandleFunc("POST /delivery", g.serveNotification)
+	return mux
+}
+
+type notificationRequest struct {
+	ConnectionID string          `json:"connectionId"`
+	UserID       string          `json:"userId"`
+	Message      json.RawMessage `json:"message"`
+}
+
+func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+		http.Error(w, "verified notification service certificate required", http.StatusUnauthorized)
+		return
+	}
+	if g.notificationClientDNSName != "" {
+		if err := r.TLS.PeerCertificates[0].VerifyHostname(g.notificationClientDNSName); err != nil {
+			http.Error(w, "notification service certificate identity is invalid", http.StatusUnauthorized)
+			return
+		}
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var request notificationRequest
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid notification request", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		http.Error(w, "request must contain exactly one JSON object", http.StatusBadRequest)
+		return
+	}
+	if _, err := uuid.Parse(request.ConnectionID); err != nil {
+		http.Error(w, "connectionId must be a UUID", http.StatusBadRequest)
+		return
+	}
+	if _, err := uuid.Parse(request.UserID); err != nil {
+		http.Error(w, "userId must be a UUID", http.StatusBadRequest)
+		return
+	}
+	if len(request.Message) == 0 || !json.Valid(request.Message) {
+		http.Error(w, "message must be valid JSON", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	records, err := g.registry.FindByUser(ctx, request.UserID)
+	if err != nil {
+		log.Printf("lookup notification connection in Redis: %v", err)
+		http.Error(w, "connection lookup failed", http.StatusServiceUnavailable)
+		return
+	}
+	owned := false
+	for _, record := range records {
+		if record.ConnectionID == request.ConnectionID &&
+			record.UserID == request.UserID && record.GatewayURL == g.instanceURL {
+			owned = true
+			break
+		}
+	}
+	if !owned {
+		http.Error(w, "connection is not owned by this gateway", http.StatusNotFound)
+		return
+	}
+	g.mu.Lock()
+	socket := g.connections[request.ConnectionID]
+	g.mu.Unlock()
+	if socket == nil {
+		http.Error(w, "connection is no longer active", http.StatusGone)
+		return
+	}
+	g.writeMu.Lock()
+	err = socket.WriteMessage(websocket.TextMessage, request.Message)
+	g.writeMu.Unlock()
+	if err != nil {
+		log.Printf("write notification to connection %s: %v", request.ConnectionID, err)
+		http.Error(w, "notification delivery failed", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
+	token, ok := bearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		http.Error(w, "bearer token required", http.StatusUnauthorized)
+		return
+	}
+	authCtx, cancelAuth := context.WithTimeout(r.Context(), 3*time.Second)
+	identity, err := g.authenticator.Authenticate(authCtx, token)
+	cancelAuth()
+	if err != nil {
+		if !errors.Is(err, errInvalidToken) {
+			log.Printf("authenticate websocket connection: %v", err)
+			http.Error(w, "authentication service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
+		return
+	}
+
+	upgrader := websocket.Upgrader{
+		ReadBufferSize:   1024,
+		WriteBufferSize:  1024,
+		HandshakeTimeout: 10 * time.Second,
+		CheckOrigin: func(r *http.Request) bool {
+			origin := r.Header.Get("Origin")
+			if origin == "" {
+				return true
+			}
+			_, allowed := g.origins[origin]
+			return allowed
+		},
+	}
+	socket, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	record := connectionRecord{
+		ConnectionID: uuid.NewString(), UserID: identity.UserID, DeviceSessionID: identity.DeviceSessionID,
+		GatewayURL:  g.instanceURL,
+		ConnectedAt: now, LastSeenAt: now,
+	}
+	registerCtx, cancelRegister := context.WithTimeout(context.Background(), 3*time.Second)
+	err = g.registry.Register(registerCtx, record, connectionTTL)
+	cancelRegister()
+	if err != nil {
+		log.Printf("register websocket connection %s in Redis: %v", record.ConnectionID, err)
+		_ = socket.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "connection registry unavailable"),
+			time.Now().Add(time.Second))
+		_ = socket.Close()
+		return
+	}
+	g.addConnection(record.ConnectionID, socket)
+	defer func() {
+		g.removeConnection(record.ConnectionID)
+		removeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := g.registry.Remove(removeCtx, record); err != nil {
+			log.Printf("remove websocket connection %s from Redis: %v", record.ConnectionID, err)
+		}
+		_ = socket.Close()
+	}()
+
+	socket.SetReadLimit(maxMessageSize)
+	_ = socket.SetReadDeadline(time.Now().Add(pongTimeout))
+	socket.SetPongHandler(func(string) error {
+		now := time.Now().UTC()
+		record.LastSeenAt = now
+		if err := socket.SetReadDeadline(now.Add(pongTimeout)); err != nil {
+			return err
+		}
+		refreshCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := g.authenticator.ValidateSession(refreshCtx, identity); err != nil {
+			if errors.Is(err, errInvalidToken) {
+				_ = socket.WriteControl(websocket.CloseMessage,
+					websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "mobile session revoked or expired"),
+					time.Now().Add(time.Second))
+				return err
+			}
+			log.Printf("revalidate mobile session for connection %s: %v", record.ConnectionID, err)
+			return fmt.Errorf("revalidate mobile session: %w", err)
+		}
+		if err := g.registry.Refresh(refreshCtx, record, connectionTTL); err != nil {
+			log.Printf("refresh websocket connection %s in Redis: %v", record.ConnectionID, err)
+			return err
+		}
+		return nil
+	})
+	if err := socket.WriteJSON(map[string]string{
+		"type": "connection.established", "connection_id": record.ConnectionID,
+	}); err != nil {
+		return
+	}
+
+	writeDone := make(chan struct{})
+	stopWriter := make(chan struct{})
+	go func() {
+		defer close(writeDone)
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopWriter:
+				return
+			case <-ticker.C:
+				if err := socket.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	for {
+		if _, _, err := socket.ReadMessage(); err != nil {
+			if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+				log.Printf("websocket connection %s closed unexpectedly: %v", record.ConnectionID, err)
+			}
+			break
+		}
+	}
+	close(stopWriter)
+	_ = socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	_ = socket.Close()
+	<-writeDone
+}
+
+func (g *gateway) addConnection(id string, socket *websocket.Conn) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.connections[id] = socket
+}
+
+func (g *gateway) removeConnection(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.connections, id)
+}
+
+func (g *gateway) closeConnections() {
+	g.mu.Lock()
+	sockets := make([]*websocket.Conn, 0, len(g.connections))
+	for _, socket := range g.connections {
+		sockets = append(sockets, socket)
+	}
+	g.mu.Unlock()
+	for _, socket := range sockets {
+		_ = socket.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "gateway shutting down"),
+			time.Now().Add(time.Second))
+		_ = socket.Close()
+	}
+}
+
+func bearerToken(header string) (string, bool) {
+	parts := strings.Fields(header)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "" {
+		return "", false
+	}
+	return parts[1], true
+}
+
+func notificationTLSConfig(cfg settings) (*tls.Config, error) {
+	certificate, err := tls.LoadX509KeyPair(cfg.certFile, cfg.keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load gateway TLS certificate and key: %w", err)
+	}
+	caPEM, err := os.ReadFile(cfg.notificationCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read notification service CA file: %w", err)
+	}
+	clientCAs := x509.NewCertPool()
+	if !clientCAs.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("notification service CA file contains no valid certificates")
+	}
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{certificate},
+		ClientCAs:    clientCAs,
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+	}, nil
+}
+
+var errInvalidToken = errors.New("invalid or expired access token")
+
+func main() {
+	cfg, err := loadSettings()
+	if err != nil {
+		log.Fatal(err)
+	}
+	tlsConfig, err := notificationTLSConfig(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	db, err := sql.Open("pgx", cfg.databaseURL)
+	if err != nil {
+		log.Fatalf("open PostgreSQL connection: %v", err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(20)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	redisOptions, err := redis.ParseURL(cfg.redisURL)
+	if err != nil {
+		log.Fatalf("parse REDIS_URL: %v", err)
+	}
+	redisClient := redis.NewClient(redisOptions)
+	defer redisClient.Close()
+	startupCtx, cancelStartup := context.WithTimeout(ctx, 10*time.Second)
+	if err := db.PingContext(startupCtx); err != nil {
+		cancelStartup()
+		log.Fatalf("connect to PostgreSQL: %v", err)
+	}
+	if err := redisClient.Ping(startupCtx).Err(); err != nil {
+		cancelStartup()
+		log.Fatalf("connect to Redis: %v", err)
+	}
+	cancelStartup()
+
+	registry := redisRegistry{client: redisClient, prefix: cfg.redisPrefix, instanceURL: strings.TrimRight(cfg.gatewayInstanceURL, "/")}
+	gateway := newGateway(postgresAuthenticator{db: db}, registry, cfg.allowedOrigins,
+		cfg.gatewayInstanceURL, cfg.notificationClientDNSName)
+	server := &http.Server{
+		Addr: cfg.listenAddress, Handler: gateway.routes(db, redisClient),
+		ReadHeaderTimeout: 5 * time.Second, TLSConfig: tlsConfig,
+	}
+	serverErrors := make(chan error, 1)
+	go func() {
+		serverErrors <- server.ListenAndServeTLS(cfg.certFile, cfg.keyFile)
+	}()
+	select {
+	case err := <-serverErrors:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("serve websocket gateway: %v", err)
+		}
+	case <-ctx.Done():
+		gateway.closeConnections()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("graceful gateway shutdown: %v", err)
+			if closeErr := server.Close(); closeErr != nil {
+				log.Printf("force gateway shutdown: %v", closeErr)
+			}
+		}
+		if err := <-serverErrors; !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("websocket gateway stopped with error: %v", err)
+		}
+	}
+}

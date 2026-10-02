@@ -1,12 +1,17 @@
 # Outbox service
 
-`outbox-service` polls the PostgreSQL `outbox_events` table for rows with
+`outbox-service` runs as a background worker and continuously polls the
+PostgreSQL `outbox_events` table for rows with
 `published = false`. It publishes each event payload to the Kafka topic named
 by `event_type`, using `aggregate_id` as the Kafka key. `DeliveryRequested`
 events are published to `delivery-events`. A row is marked published and
 receives `published_at` only after Kafka acknowledges the message. The publish
 and database update use a row-locking transaction with `SKIP LOCKED` so
 multiple worker instances can share the queue.
+The worker immediately reads another batch when it publishes events, and waits
+for `OUTBOX_POLL_INTERVAL` when there are no events or when a batch fails.
+Transient database or Kafka failures are logged and retried until the worker
+receives SIGINT or SIGTERM.
 
 Delivery is at least once: if Kafka accepts an event but the database
 transaction fails before it commits, that event may be published again.
