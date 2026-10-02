@@ -46,6 +46,24 @@ func TestDeliveryRequestedEventRejectsInvalidCoordinates(t *testing.T) {
 	}
 }
 
+func TestParseLocationTimestampSupportsRFC3339AndLegacyMilliseconds(t *testing.T) {
+	rfc3339Timestamp, err := parseLocationTimestamp("2026-10-01T20:00:00.123456789Z")
+	if err != nil {
+		t.Fatalf("parse RFC3339 timestamp: %v", err)
+	}
+	if want := time.Date(2026, 10, 1, 20, 0, 0, 123456789, time.UTC); !rfc3339Timestamp.Equal(want) {
+		t.Errorf("RFC3339 timestamp = %s, want %s", rfc3339Timestamp, want)
+	}
+
+	legacyTimestamp, err := parseLocationTimestamp("1790904000123")
+	if err != nil {
+		t.Fatalf("parse legacy Unix-millisecond timestamp: %v", err)
+	}
+	if want := time.UnixMilli(1790904000123); !legacyTimestamp.Equal(want) {
+		t.Errorf("legacy timestamp = %s, want %s", legacyTimestamp, want)
+	}
+}
+
 func TestSelectTopPartnersUsesNearestEligiblePartners(t *testing.T) {
 	candidates := make([]nearbyPartner, 6)
 	for index := range candidates {

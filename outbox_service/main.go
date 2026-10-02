@@ -197,6 +197,31 @@ func normalizeDatabaseURL(databaseURL string) string {
 	return databaseURL
 }
 
+type batchPublisher func(context.Context, int) (int, error)
+
+func runOutboxWorker(ctx context.Context, publish batchPublisher, batchSize int, pollInterval time.Duration) error {
+	for {
+		count, err := publish(ctx, batchSize)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			log.Printf("outbox batch failed; pending events will be retried: %v", err)
+		} else if count > 0 {
+			log.Printf("published %d outbox events", count)
+			continue
+		}
+
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+	}
+}
+
 func run(ctx context.Context) error {
 	value, err := loadSettings()
 	if err != nil {
@@ -223,27 +248,15 @@ func run(ctx context.Context) error {
 	}()
 	sender := kafkaPublisher{writer: writer}
 
-	ticker := time.NewTicker(value.pollInterval)
-	defer ticker.Stop()
 	log.Printf("outbox service started endpoint=%s poll_interval=%s batch_size=%d",
 		value.kafkaEndpoint, value.pollInterval, value.batchSize)
-	for {
-		count, err := publishBatch(ctx, database, sender, value.batchSize)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			log.Printf("outbox batch failed; pending events will be retried: %v", err)
-		} else if count > 0 {
-			log.Printf("published %d outbox events", count)
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-	}
+	return runOutboxWorker(ctx,
+		func(ctx context.Context, batchSize int) (int, error) {
+			return publishBatch(ctx, database, sender, batchSize)
+		},
+		value.batchSize,
+		value.pollInterval,
+	)
 }
 
 func main() {

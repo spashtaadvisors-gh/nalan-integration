@@ -1,1 +1,0 @@
-"""Partner location persistence worker."""

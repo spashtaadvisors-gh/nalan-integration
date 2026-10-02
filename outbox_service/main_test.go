@@ -220,6 +220,34 @@ func TestPublishBatchLeavesEventsUnpublishedWhenKafkaFails(t *testing.T) {
 	}
 }
 
+func TestOutboxWorkerKeepsRetryingUntilContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	attempts := 0
+	err := runOutboxWorker(ctx, func(_ context.Context, batchSize int) (int, error) {
+		attempts++
+		if batchSize != 12 {
+			t.Errorf("batch size = %d, want 12", batchSize)
+		}
+		switch attempts {
+		case 1:
+			return 0, errors.New("temporary Kafka failure")
+		case 2:
+			return 3, nil
+		default:
+			cancel()
+			return 0, nil
+		}
+	}, 12, time.Millisecond)
+	if err != nil {
+		t.Fatalf("runOutboxWorker returned error: %v", err)
+	}
+	if attempts != 3 {
+		t.Fatalf("worker attempts = %d, want 3", attempts)
+	}
+}
+
 func newMockDatabase(t *testing.T) (*gorm.DB, sqlmock.Sqlmock, func()) {
 	t.Helper()
 	connection, mock, err := sqlmock.New()

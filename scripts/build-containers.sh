@@ -11,6 +11,9 @@ docker rm --force \
   delivery-service \
   outbox-service \
   matching-service \
+  location-service \
+  notification-service \
+  websocket-gateway \
   partner-service >/dev/null 2>&1 || true
 
 docker build \
@@ -42,6 +45,21 @@ docker build \
   --tag matching-service:latest \
   --file "${project_dir}/Docker/matching-service.Dockerfile" \
   "${project_dir}/matching_service"
+
+docker build \
+  --tag location-service:latest \
+  --file "${project_dir}/Docker/location-service.Dockerfile" \
+  "${project_dir}/location_service"
+
+docker build \
+  --tag notification-service:latest \
+  --file "${project_dir}/Docker/notification-service.Dockerfile" \
+  "${project_dir}/notification_service"
+
+docker build \
+  --tag websocket-gateway:latest \
+  --file "${project_dir}/Docker/websocket-gateway.Dockerfile" \
+  "${project_dir}/websocket_gateway"
 
 docker build \
   --tag partner-service:latest \
