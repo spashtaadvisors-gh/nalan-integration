@@ -56,6 +56,27 @@ const validRequestBody = `{
   }
 }`
 
+func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
+	t.Setenv("TLS_CERT_FILE", "/unexpected/cert")
+	t.Setenv("TLS_KEY_FILE", "/unexpected/key")
+	t.Setenv("TLS_CLIENT_CA_FILE", "/unexpected/gateway-ca")
+
+	value, err := loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings returned error: %v", err)
+	}
+	if value.serverCertificateFile != "/run/secrets/tls-cert" {
+		t.Errorf("server certificate file = %q, want /run/secrets/tls-cert", value.serverCertificateFile)
+	}
+	if value.serverKeyFile != "/run/secrets/tls-key" {
+		t.Errorf("server key file = %q, want /run/secrets/tls-key", value.serverKeyFile)
+	}
+	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
+		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
+	}
+}
+
 func TestValidateRoles(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -73,6 +94,33 @@ func TestValidateRoles(t *testing.T) {
 			err := validateRoles(test.header)
 			if (err != nil) != test.wantErr {
 				t.Fatalf("validateRoles(%q) error = %v, wantErr %v", test.header, err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestMilestoneTransitionRequiresOrderedProgress(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    string
+		eventType string
+		seen      map[string]bool
+		want      string
+		allowed   bool
+	}{
+		{"arrive at pickup", "ASSIGNED", "PartnerArrivedAtPickup", nil, "ASSIGNED", true},
+		{"pickup before arrival", "ASSIGNED", "ItemPickedUp", nil, "PICKED_UP", false},
+		{"pickup after arrival", "ASSIGNED", "ItemPickedUp", map[string]bool{"PartnerArrivedAtPickup": true}, "PICKED_UP", true},
+		{"arrive at dropoff", "PICKED_UP", "PartnerArrivedAtDropoff", map[string]bool{"ItemPickedUp": true}, "PICKED_UP", true},
+		{"deliver before dropoff", "PICKED_UP", "ItemDelivered", map[string]bool{"ItemPickedUp": true}, "DELIVERED", false},
+		{"deliver after dropoff", "PICKED_UP", "ItemDelivered", map[string]bool{"ItemPickedUp": true, "PartnerArrivedAtDropoff": true}, "DELIVERED", true},
+		{"cannot fail after delivery", "DELIVERED", "DeliveryFailed", nil, "FAILED", false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status, allowed := milestoneTransition(test.status, test.eventType, test.seen)
+			if status != test.want || allowed != test.allowed {
+				t.Fatalf("milestoneTransition = (%q, %t), want (%q, %t)", status, allowed, test.want, test.allowed)
 			}
 		})
 	}
@@ -309,6 +357,77 @@ func TestCreateDeliveryWritesDeliveryAndOutboxInOneTransaction(t *testing.T) {
 	}
 	if result.DeliveryID == "" || result.Status != "REQUESTED" {
 		t.Fatalf("unexpected response: %+v", result)
+	}
+}
+
+func TestPartnerMilestoneUpdatesDeliveryAndWritesOutboxAtomically(t *testing.T) {
+	database, mock := newMockDatabase(t)
+	sqlDatabase, err := database.DB()
+	if err != nil {
+		t.Fatalf("get mocked database connection: %v", err)
+	}
+	defer func() {
+		if err := sqlDatabase.Close(); err != nil {
+			t.Errorf("close mocked database: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("database expectations: %v", err)
+		}
+	}()
+
+	deliveryID := uuid.New()
+	customerID := uuid.New()
+	partnerID := uuid.New()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .* FROM "deliveries".*FOR UPDATE`).
+		WithArgs(deliveryID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"delivery_id", "customer_user_id", "partner_user_id", "status",
+		}).AddRow(deliveryID, customerID, partnerID, "PICKED_UP"))
+	mock.ExpectQuery(`SELECT "event_type" FROM "delivery_event_audit"`).
+		WithArgs(deliveryID).
+		WillReturnRows(sqlmock.NewRows([]string{"event_type"}).
+			AddRow("ItemPickedUp").AddRow("PartnerArrivedAtDropoff"))
+	mock.ExpectExec(`UPDATE "deliveries"`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "outbox_events"`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "delivery_event_audit"`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	mock.ExpectClose()
+
+	request := httptest.NewRequest(http.MethodPost,
+		"/delivery/"+deliveryID.String()+"/milestones",
+		strings.NewReader(`{"eventType":"ItemDelivered"}`))
+	request.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}
+	request.Header.Set("X-User-Id", partnerID.String())
+	request.Header.Set("X-User-Roles", "delivery_partner")
+	response := httptest.NewRecorder()
+	newRouter(api{db: database}).ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+	var result map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode milestone response: %v", err)
+	}
+	if result["status"] != "DELIVERED" || result["event_type"] != "ItemDelivered" {
+		t.Fatalf("milestone response = %+v", result)
+	}
+}
+
+func TestPartnerMilestoneRequiresPartnerRole(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost,
+		"/delivery/"+uuid.NewString()+"/milestones",
+		strings.NewReader(`{"eventType":"ItemPickedUp"}`))
+	request.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}
+	request.Header.Set("X-User-Id", uuid.NewString())
+	request.Header.Set("X-User-Roles", "customer")
+	response := httptest.NewRecorder()
+	newRouter(api{}).ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
 	}
 }
 

@@ -7,7 +7,8 @@ user's currently connected mobile WebSocket sessions:
 | Event | Recipient | Gateway endpoint |
 | --- | --- | --- |
 | `OfferSentToPartner` | `partnerUserId` from the event | `POST /offers` |
-| `DeliveryAssigned` | `partnerUserId` from the event | `POST /delivery` |
+| `DeliveryAssigned` | Assigned partner and delivery customer | `POST /delivery` |
+| `PartnerArrivedAtPickup` | Delivery customer | `POST /delivery` |
 | `ItemPickedUp` | Delivery customer | `POST /delivery` |
 | `PartnerArrivedAtDropoff` | Delivery customer | `POST /delivery` |
 | `ItemDelivered` | Delivery customer | `POST /delivery` |
@@ -15,8 +16,9 @@ user's currently connected mobile WebSocket sessions:
 | `DeliveryFailed` | Delivery customer | `POST /delivery` |
 
 Delivery events carry `customer_id` and `delivery_partner_id`; the worker uses
-the appropriate field for each notification and does not query PostgreSQL. The
-original event JSON is passed to the mobile client.
+the appropriate field for each notification and does not query PostgreSQL.
+Assignment is sent to both partner and customer; delivery milestones are sent
+to the customer. The original event JSON is passed to the mobile client.
 
 The worker looks up user connection IDs in Redis using
 `<REDIS_CONNECTION_PREFIX>:user:<user_id>`, then reads
@@ -39,9 +41,6 @@ Required:
 ```text
 KAFKA_NOTIFICATION_SERVICE_USERNAME
 KAFKA_NOTIFICATION_SERVICE_PASSWORD
-NOTIFICATION_TLS_CERT_FILE
-NOTIFICATION_TLS_KEY_FILE
-GATEWAY_TLS_CA_FILE
 ```
 
 Optional:
@@ -50,15 +49,21 @@ Optional:
 REDIS_URL=redis://redis:6379/0
 REDIS_CONNECTION_PREFIX=routerunner:ws
 KAFKA_ENDPOINT=kafka:9092
-KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt
 KAFKA_NOTIFICATION_CONSUMER_GROUP=delivery-notifications
 GATEWAY_TLS_SERVER_NAME=websocket-gateway
 ```
 
-Kafka connections use SASL_SSL with SCRAM-SHA-512. Gateway calls use mutual TLS:
-the worker presents its client certificate and validates gateway certificates
-against `GATEWAY_TLS_CA_FILE`. The worker certificate must chain to the CA
-configured by `NOTIFICATION_CLIENT_CA_FILE` on the gateway and identify
+Kafka connections use SASL_SSL with SCRAM-SHA-512. At startup, the service
+loads the Kafka CA certificate from `/run/secrets/kafka-cert`. Gateway calls
+use mutual TLS: the worker presents its client certificate from
+`/run/secrets/tls-cert` with its key from `/run/secrets/tls-key`, and validates
+gateway certificates against the CA certificate at `/run/secrets/gateway-cert`.
+These files must be mounted into the container; they are not packaged in the
+image. The `scripts/start-notification-service.sh` launcher mounts the locally
+generated certificates there and accepts host paths through
+`KAFKA_CA_CERTIFICATE_PATH`, `NOTIFICATION_TLS_CERTIFICATE_PATH`,
+`NOTIFICATION_TLS_PRIVATE_KEY_PATH`, and `GATEWAY_CLIENT_CA_PATH`. The worker
+certificate must chain to the gateway's notification-service CA and identify
 `notification-service` by default.
 
 ## Build and run

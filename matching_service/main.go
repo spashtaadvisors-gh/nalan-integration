@@ -32,7 +32,6 @@ type settings struct {
 	serverCertificateFile string
 	serverKeyFile         string
 	gatewayCAFile         string
-	gatewayDNSName        string
 	locationKey           string
 	locationTimestampKey  string
 	availabilityKey       string
@@ -49,10 +48,9 @@ func loadSettings() (settings, error) {
 		kafkaPassword:         os.Getenv("KAFKA_MATCHING_SERVICE_PASSWORD"),
 		kafkaCAFile:           envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/ca.crt"),
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
-		serverCertificateFile: os.Getenv("TLS_CERT_FILE"),
-		serverKeyFile:         os.Getenv("TLS_KEY_FILE"),
-		gatewayCAFile:         os.Getenv("TLS_CLIENT_CA_FILE"),
-		gatewayDNSName:        envOrDefault("GATEWAY_CLIENT_DNS_NAME", "websocket-gateway"),
+		serverCertificateFile: "/run/secrets/tls-cert",
+		serverKeyFile:         "/run/secrets/tls-key",
+		gatewayCAFile:         "/run/secrets/gateway-cert",
 		locationKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
 		locationTimestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
 		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
@@ -64,9 +62,6 @@ func loadSettings() (settings, error) {
 		"KAFKA_MATCHING_SERVICE_USERNAME": value.kafkaUsername,
 		"KAFKA_MATCHING_SERVICE_PASSWORD": value.kafkaPassword,
 		"KAFKA_SSL_CA_FILE":               value.kafkaCAFile,
-		"TLS_CERT_FILE":                   value.serverCertificateFile,
-		"TLS_KEY_FILE":                    value.serverKeyFile,
-		"TLS_CLIENT_CA_FILE":              value.gatewayCAFile,
 	} {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
@@ -154,15 +149,6 @@ func newServerTLSConfig(value settings) (*tls.Config, error) {
 		Certificates: []tls.Certificate{certificate},
 		ClientCAs:    clientCAs,
 		ClientAuth:   tls.RequireAndVerifyClientCert,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errors.New("gateway client certificate is required")
-			}
-			if err := state.PeerCertificates[0].VerifyHostname(value.gatewayDNSName); err != nil {
-				return fmt.Errorf("gateway client certificate must identify %q: %w", value.gatewayDNSName, err)
-			}
-			return nil
-		},
 	}, nil
 }
 

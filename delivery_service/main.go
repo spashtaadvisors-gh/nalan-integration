@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type settings struct {
@@ -36,16 +37,13 @@ func loadSettings() (settings, error) {
 	value := settings{
 		databaseURL:           os.Getenv("DATABASE_URL"),
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
-		serverCertificateFile: os.Getenv("TLS_CERT_FILE"),
-		serverKeyFile:         os.Getenv("TLS_KEY_FILE"),
-		gatewayCAFile:         os.Getenv("TLS_CLIENT_CA_FILE"),
+		serverCertificateFile: "/run/secrets/tls-cert",
+		serverKeyFile:         "/run/secrets/tls-key",
+		gatewayCAFile:         "/run/secrets/gateway-cert",
 		gatewayDNSName:        envOrDefault("GATEWAY_CLIENT_DNS_NAME", "websocket-gateway"),
 	}
 	for name, configured := range map[string]string{
-		"DATABASE_URL":       value.databaseURL,
-		"TLS_CERT_FILE":      value.serverCertificateFile,
-		"TLS_KEY_FILE":       value.serverKeyFile,
-		"TLS_CLIENT_CA_FILE": value.gatewayCAFile,
+		"DATABASE_URL": value.databaseURL,
 	} {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
@@ -201,17 +199,18 @@ func (details locationDetails) validate(label string) error {
 }
 
 type deliveryEvent struct {
-	EventType       string             `json:"eventType"`
-	EventID         uuid.UUID          `json:"event_id"`
-	DeliveryID      uuid.UUID          `json:"delivery_id"`
-	OccurredAt      time.Time          `json:"occurred_at"`
-	Version         int                `json:"version"`
-	CustomerID      uuid.UUID          `json:"customer_id"`
-	Status          string             `json:"status"`
-	Pickup          locationDetails    `json:"pickup"`
-	Dropoff         locationDetails    `json:"dropoff"`
-	PickupLocation  map[string]float64 `json:"pickup_location"`
-	DropoffLocation map[string]float64 `json:"dropoff_location"`
+	EventType         string             `json:"eventType"`
+	EventID           uuid.UUID          `json:"event_id"`
+	DeliveryID        uuid.UUID          `json:"delivery_id"`
+	OccurredAt        time.Time          `json:"occurred_at"`
+	Version           int                `json:"version"`
+	CustomerID        uuid.UUID          `json:"customer_id"`
+	DeliveryPartnerID *uuid.UUID         `json:"delivery_partner_id,omitempty"`
+	Status            string             `json:"status"`
+	Pickup            locationDetails    `json:"pickup"`
+	Dropoff           locationDetails    `json:"dropoff"`
+	PickupLocation    map[string]float64 `json:"pickup_location"`
+	DropoffLocation   map[string]float64 `json:"dropoff_location"`
 }
 
 type api struct {
@@ -226,6 +225,7 @@ func newRouter(service api) *gin.Engine {
 	router.HandleMethodNotAllowed = true
 	router.GET("/healthz", service.health)
 	router.POST("/delivery", service.createDelivery)
+	router.POST("/delivery/:delivery_id/milestones", service.reportMilestone)
 	router.NoRoute(func(context *gin.Context) {
 		context.String(http.StatusNotFound, "404 page not found\n")
 	})
@@ -340,24 +340,230 @@ func (service api) createDelivery(context *gin.Context) {
 	})
 }
 
-func validateRoles(header string) error {
+type reportMilestoneRequest struct {
+	EventType string `json:"eventType"`
+}
+
+type deliveryEventAudit struct {
+	EventID    uuid.UUID `gorm:"column:event_id;type:uuid;primaryKey"`
+	DeliveryID uuid.UUID `gorm:"column:delivery_id;type:uuid;not null"`
+	EventType  string    `gorm:"column:event_type;not null"`
+	Payload    jsonb     `gorm:"column:payload;type:jsonb;not null"`
+	CreatedAt  time.Time `gorm:"column:created_at;not null"`
+}
+
+func (deliveryEventAudit) TableName() string { return "delivery_event_audit" }
+
+func (service api) reportMilestone(context *gin.Context) {
+	request := context.Request
+	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
+		writeError(context, http.StatusUnauthorized, "gateway client certificate is required")
+		return
+	}
+	partnerID, err := uuid.Parse(strings.TrimSpace(request.Header.Get("X-User-Id")))
+	if err != nil {
+		writeError(context, http.StatusUnauthorized, "X-User-Id must be a valid UUID")
+		return
+	}
+	if err := validateRequiredRole(request.Header.Get("X-User-Roles"), "delivery_partner"); err != nil {
+		writeError(context, http.StatusForbidden, err.Error())
+		return
+	}
+	deliveryID, err := uuid.Parse(strings.TrimSpace(context.Param("delivery_id")))
+	if err != nil {
+		writeError(context, http.StatusBadRequest, "delivery_id must be a valid UUID")
+		return
+	}
+
+	request.Body = http.MaxBytesReader(context.Writer, request.Body, 1<<20)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	var input reportMilestoneRequest
+	if err := decoder.Decode(&input); err != nil {
+		writeError(context, http.StatusBadRequest, "request body must be a valid milestone JSON object")
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		writeError(context, http.StatusBadRequest, "request body must contain exactly one JSON object")
+		return
+	}
+	if !isPartnerMilestone(input.EventType) {
+		writeError(context, http.StatusBadRequest, "eventType is not a supported delivery milestone")
+		return
+	}
+
+	result, err := reportDeliveryMilestone(request.Context(), service.db, deliveryID, partnerID, input.EventType)
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		writeError(context, http.StatusNotFound, "delivery not found")
+		return
+	case errors.Is(err, errMilestoneNotAllowed):
+		writeError(context, http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		log.Printf("delivery milestone update failed: %v", err)
+		writeError(context, http.StatusInternalServerError, "unable to update delivery milestone")
+		return
+	}
+	context.JSON(http.StatusOK, map[string]string{
+		"delivery_id": deliveryID.String(),
+		"event_type":  input.EventType,
+		"status":      result.Status,
+	})
+}
+
+type milestoneResult struct {
+	Status string
+}
+
+var errMilestoneNotAllowed = errors.New("milestone is not allowed for this delivery")
+
+func isPartnerMilestone(eventType string) bool {
+	switch eventType {
+	case "PartnerArrivedAtPickup", "ItemPickedUp", "PartnerArrivedAtDropoff", "ItemDelivered", "DeliveryFailed":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateRequiredRole(header, requiredRole string) error {
 	roles := strings.Split(header, ",")
-	hasCustomerRole := false
+	found := false
 	for _, role := range roles {
 		switch strings.TrimSpace(role) {
-		case "customer":
-			hasCustomerRole = true
-		case "delivery_partner":
+		case "customer", "delivery_partner":
+			if strings.TrimSpace(role) == requiredRole {
+				found = true
+			}
 		case "":
-			return errors.New("X-User-Roles must include the customer role")
+			return errors.New("X-User-Roles must include the required role")
 		default:
 			return errors.New("X-User-Roles contains an unsupported role")
 		}
 	}
-	if !hasCustomerRole {
-		return errors.New("customer role is required to create a delivery")
+	if !found {
+		return fmt.Errorf("%s role is required", requiredRole)
 	}
 	return nil
+}
+
+func reportDeliveryMilestone(
+	ctx context.Context,
+	database *gorm.DB,
+	deliveryID, partnerID uuid.UUID,
+	eventType string,
+) (milestoneResult, error) {
+	var result milestoneResult
+	err := database.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
+		var record delivery
+		if err := transaction.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("delivery_id", "customer_user_id", "partner_user_id", "status").
+			First(&record, "delivery_id = ?", deliveryID).Error; err != nil {
+			return err
+		}
+		if record.PartnerUserID == nil || *record.PartnerUserID != partnerID {
+			return errMilestoneNotAllowed
+		}
+
+		var previous []deliveryEventAudit
+		if err := transaction.Select("event_type").Where("delivery_id = ?", deliveryID).Find(&previous).Error; err != nil {
+			return fmt.Errorf("load delivery milestone history: %w", err)
+		}
+		seen := make(map[string]bool, len(previous))
+		for _, event := range previous {
+			seen[event.EventType] = true
+		}
+
+		nextStatus, allowed := milestoneTransition(record.Status, eventType, seen)
+		if !allowed {
+			if seen[eventType] {
+				result.Status = record.Status
+				return nil
+			}
+			return errMilestoneNotAllowed
+		}
+
+		now := time.Now().UTC()
+		eventID := uuid.New()
+		payload, err := json.Marshal(map[string]any{
+			"event_id":            eventID,
+			"eventType":           eventType,
+			"deliveryId":          deliveryID,
+			"customer_id":         record.CustomerUserID,
+			"delivery_partner_id": partnerID,
+			"partnerUserId":       partnerID,
+			"timestamp":           now,
+			"status":              nextStatus,
+			"version":             1,
+		})
+		if err != nil {
+			return fmt.Errorf("serialize %s event: %w", eventType, err)
+		}
+		if nextStatus != record.Status {
+			updates := map[string]any{"status": nextStatus}
+			switch nextStatus {
+			case "PICKED_UP":
+				updates["picked_up_at"] = now
+			case "DELIVERED":
+				updates["delivered_at"] = now
+			}
+			update := transaction.Model(&delivery{}).
+				Where("delivery_id = ? AND partner_user_id = ? AND status = ?", deliveryID, partnerID, record.Status).
+				Updates(updates)
+			if update.Error != nil {
+				return fmt.Errorf("update delivery status: %w", update.Error)
+			}
+			if update.RowsAffected != 1 {
+				return errMilestoneNotAllowed
+			}
+		}
+		if err := transaction.Create(&outboxEvent{
+			EventID:       eventID,
+			AggregateType: "delivery",
+			AggregateID:   deliveryID,
+			EventType:     eventType,
+			Payload:       jsonb(payload),
+		}).Error; err != nil {
+			return fmt.Errorf("create %s outbox event: %w", eventType, err)
+		}
+		if err := transaction.Create(&deliveryEventAudit{
+			EventID:    eventID,
+			DeliveryID: deliveryID,
+			EventType:  eventType,
+			Payload:    jsonb(payload),
+			CreatedAt:  now,
+		}).Error; err != nil {
+			return fmt.Errorf("audit %s event: %w", eventType, err)
+		}
+		result.Status = nextStatus
+		return nil
+	})
+	if err != nil {
+		return milestoneResult{}, err
+	}
+	return result, nil
+}
+
+func milestoneTransition(status, eventType string, seen map[string]bool) (string, bool) {
+	switch eventType {
+	case "PartnerArrivedAtPickup":
+		return status, status == "ASSIGNED" && !seen["PartnerArrivedAtPickup"]
+	case "ItemPickedUp":
+		return "PICKED_UP", status == "ASSIGNED" && seen["PartnerArrivedAtPickup"] && !seen["ItemPickedUp"]
+	case "PartnerArrivedAtDropoff":
+		return status, status == "PICKED_UP" && seen["ItemPickedUp"] && !seen["PartnerArrivedAtDropoff"]
+	case "ItemDelivered":
+		return "DELIVERED", status == "PICKED_UP" && seen["PartnerArrivedAtDropoff"] && !seen["ItemDelivered"]
+	case "DeliveryFailed":
+		return "FAILED", (status == "ASSIGNED" || status == "PICKED_UP") && !seen["DeliveryFailed"]
+	default:
+		return status, false
+	}
+}
+
+func validateRoles(header string) error {
+	return validateRequiredRole(header, "customer")
 }
 
 func toDelivery(deliveryID, customerID uuid.UUID, requestedAt time.Time, input createDeliveryRequest) delivery {

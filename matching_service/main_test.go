@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -36,6 +37,30 @@ func TestDeliveryRequestedEventReadsDeliveryServicePayload(t *testing.T) {
 	}
 	if latitude != 37.3 || longitude != -121.8 {
 		t.Errorf("coordinates = (%v, %v), want (37.3, -121.8)", latitude, longitude)
+	}
+}
+
+func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
+	t.Setenv("KAFKA_MATCHING_SERVICE_USERNAME", "matching-service")
+	t.Setenv("KAFKA_MATCHING_SERVICE_PASSWORD", "test-password")
+	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
+	t.Setenv("TLS_CERT_FILE", "/unexpected/cert")
+	t.Setenv("TLS_KEY_FILE", "/unexpected/key")
+	t.Setenv("TLS_CLIENT_CA_FILE", "/unexpected/gateway-ca")
+
+	value, err := loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings returned error: %v", err)
+	}
+	if value.serverCertificateFile != "/run/secrets/tls-cert" {
+		t.Errorf("server certificate file = %q, want /run/secrets/tls-cert", value.serverCertificateFile)
+	}
+	if value.serverKeyFile != "/run/secrets/tls-key" {
+		t.Errorf("server key file = %q, want /run/secrets/tls-key", value.serverKeyFile)
+	}
+	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
+		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
 	}
 }
 
@@ -125,8 +150,17 @@ func TestOffersGinEndpointAcceptsOffer(t *testing.T) {
 	offerID := uuid.New()
 	deliveryID := uuid.New()
 	partnerID := uuid.New()
+	customerID := uuid.New()
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .* FROM "delivery_offers"`).
+		WithArgs(offerID, partnerID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"delivery_id"}).AddRow(deliveryID))
+	mock.ExpectQuery(`SELECT .* FROM "deliveries".*FOR UPDATE`).
+		WithArgs(deliveryID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"delivery_id", "customer_user_id", "partner_user_id", "status",
+		}).AddRow(deliveryID, customerID, nil, "REQUESTED"))
 	mock.ExpectQuery(`SELECT .* FROM "delivery_offers".*FOR UPDATE`).
 		WithArgs(offerID, partnerID, "SENT", sqlmock.AnyArg(), 1).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -142,10 +176,32 @@ func TestOffersGinEndpointAcceptsOffer(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), "CANCELLED", deliveryID, offerID, "SENT").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO "outbox_events"`).
-		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "OfferAcceptedByPartner", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "OfferAcceptedByPartner",
+			assignmentPayloadMatcher{
+				eventType: "OfferAcceptedByPartner", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID, offerID: offerID,
+			}, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "delivery_event_audit"`).
+		WithArgs(sqlmock.AnyArg(), deliveryID, "OfferAcceptedByPartner",
+			assignmentPayloadMatcher{
+				eventType: "OfferAcceptedByPartner", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID, offerID: offerID,
+			}, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO "outbox_events"`).
-		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "DeliveryAssigned", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "DeliveryAssigned",
+			assignmentPayloadMatcher{
+				eventType: "DeliveryAssigned", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID,
+			}, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "delivery_event_audit"`).
+		WithArgs(sqlmock.AnyArg(), deliveryID, "DeliveryAssigned",
+			assignmentPayloadMatcher{
+				eventType: "DeliveryAssigned", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID,
+			}, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -175,14 +231,23 @@ func TestOffersGinEndpointAcceptsOffer(t *testing.T) {
 	}
 }
 
-func TestAcceptOfferUpdatesStateAndWritesTwoOutboxEvents(t *testing.T) {
+func TestAcceptOfferUpdatesStateAndWritesAssignmentEvents(t *testing.T) {
 	database, mock, closeDatabase := newMockDatabase(t)
 	defer closeDatabase()
 	offerID := uuid.New()
 	deliveryID := uuid.New()
 	partnerID := uuid.New()
+	customerID := uuid.New()
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .* FROM "delivery_offers"`).
+		WithArgs(offerID, partnerID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"delivery_id"}).AddRow(deliveryID))
+	mock.ExpectQuery(`SELECT .* FROM "deliveries".*FOR UPDATE`).
+		WithArgs(deliveryID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"delivery_id", "customer_user_id", "partner_user_id", "status",
+		}).AddRow(deliveryID, customerID, nil, "REQUESTED"))
 	mock.ExpectQuery(`SELECT .* FROM "delivery_offers".*FOR UPDATE`).
 		WithArgs(offerID, partnerID, "SENT", sqlmock.AnyArg(), 1).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -198,10 +263,32 @@ func TestAcceptOfferUpdatesStateAndWritesTwoOutboxEvents(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), "CANCELLED", deliveryID, offerID, "SENT").
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectExec(`INSERT INTO "outbox_events"`).
-		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "OfferAcceptedByPartner", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "OfferAcceptedByPartner",
+			assignmentPayloadMatcher{
+				eventType: "OfferAcceptedByPartner", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID, offerID: offerID,
+			}, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "delivery_event_audit"`).
+		WithArgs(sqlmock.AnyArg(), deliveryID, "OfferAcceptedByPartner",
+			assignmentPayloadMatcher{
+				eventType: "OfferAcceptedByPartner", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID, offerID: offerID,
+			}, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO "outbox_events"`).
-		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "DeliveryAssigned", sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WithArgs(sqlmock.AnyArg(), "delivery", deliveryID, "DeliveryAssigned",
+			assignmentPayloadMatcher{
+				eventType: "DeliveryAssigned", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID,
+			}, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "delivery_event_audit"`).
+		WithArgs(sqlmock.AnyArg(), deliveryID, "DeliveryAssigned",
+			assignmentPayloadMatcher{
+				eventType: "DeliveryAssigned", deliveryID: deliveryID,
+				customerID: customerID, partnerID: partnerID,
+			}, sqlmock.AnyArg()).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
@@ -221,12 +308,40 @@ func TestAcceptOfferRejectsUnknownOffer(t *testing.T) {
 	database, mock, closeDatabase := newMockDatabase(t)
 	defer closeDatabase()
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT .* FROM "delivery_offers".*FOR UPDATE`).
-		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), "SENT", sqlmock.AnyArg(), 1).
+	mock.ExpectQuery(`SELECT .* FROM "delivery_offers"`).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), 1).
 		WillReturnError(gorm.ErrRecordNotFound)
 	mock.ExpectRollback()
 
 	_, err := acceptOffer(context.Background(), database, uuid.New(), uuid.New())
+	if !errors.Is(err, errOfferNotAcceptable) {
+		t.Fatalf("acceptOffer error = %v, want %v", err, errOfferNotAcceptable)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("database expectations: %v", err)
+	}
+}
+
+func TestAcceptOfferRejectsDeliveryAlreadyAssigned(t *testing.T) {
+	database, mock, closeDatabase := newMockDatabase(t)
+	defer closeDatabase()
+	offerID := uuid.New()
+	deliveryID := uuid.New()
+	partnerID := uuid.New()
+	assignedPartnerID := uuid.New()
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .* FROM "delivery_offers"`).
+		WithArgs(offerID, partnerID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{"delivery_id"}).AddRow(deliveryID))
+	mock.ExpectQuery(`SELECT .* FROM "deliveries".*FOR UPDATE`).
+		WithArgs(deliveryID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"delivery_id", "customer_user_id", "partner_user_id", "status",
+		}).AddRow(deliveryID, uuid.New(), assignedPartnerID, "ASSIGNED"))
+	mock.ExpectRollback()
+
+	_, err := acceptOffer(context.Background(), database, offerID, partnerID)
 	if !errors.Is(err, errOfferNotAcceptable) {
 		t.Fatalf("acceptOffer error = %v, want %v", err, errOfferNotAcceptable)
 	}
@@ -261,4 +376,45 @@ func newMockDatabase(t *testing.T) (*gorm.DB, sqlmock.Sqlmock, func()) {
 			t.Errorf("database expectations: %v", err)
 		}
 	}
+}
+
+type assignmentPayloadMatcher struct {
+	eventType              string
+	deliveryID, customerID uuid.UUID
+	partnerID, offerID     uuid.UUID
+}
+
+func (matcher assignmentPayloadMatcher) Match(value driver.Value) bool {
+	var data []byte
+	switch value := value.(type) {
+	case []byte:
+		data = value
+	case string:
+		data = []byte(value)
+	default:
+		return false
+	}
+	var payload struct {
+		EventID           uuid.UUID `json:"event_id"`
+		EventType         string    `json:"eventType"`
+		DeliveryID        uuid.UUID `json:"deliveryId"`
+		CustomerID        uuid.UUID `json:"customer_id"`
+		DeliveryPartnerID uuid.UUID `json:"delivery_partner_id"`
+		PartnerUserID     uuid.UUID `json:"partnerUserId"`
+		OfferID           uuid.UUID `json:"offerId"`
+		Timestamp         string    `json:"timestamp"`
+		Version           int       `json:"version"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return false
+	}
+	return payload.EventID != uuid.Nil &&
+		payload.EventType == matcher.eventType &&
+		payload.DeliveryID == matcher.deliveryID &&
+		payload.CustomerID == matcher.customerID &&
+		payload.DeliveryPartnerID == matcher.partnerID &&
+		payload.PartnerUserID == matcher.partnerID &&
+		payload.Timestamp != "" &&
+		payload.Version == 1 &&
+		payload.OfferID == matcher.offerID
 }

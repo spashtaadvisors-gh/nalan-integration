@@ -2,9 +2,11 @@
 
 `outbox-service` runs as a background worker and continuously polls the
 PostgreSQL `outbox_events` table for rows with
-`published = false`. It publishes each event payload to the Kafka topic named
-by `event_type`, using `aggregate_id` as the Kafka key. `DeliveryRequested`
-events are published to `delivery-events`. A row is marked published and
+`published = false`. It publishes each event payload to its Kafka topic, using
+`aggregate_id` as the Kafka key. Delivery lifecycle events (including
+`DeliveryRequested`, assignment, and partner milestones) are published to
+`delivery-events`; other event types are published to a topic of the same
+name. A row is marked published and
 receives `published_at` only after Kafka acknowledges the message. The publish
 and database update use a row-locking transaction with `SKIP LOCKED` so
 multiple worker instances can share the queue.
@@ -31,13 +33,14 @@ Optional:
 
 ```text
 KAFKA_ENDPOINT=kafka:9092
-KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt
 OUTBOX_POLL_INTERVAL=2s
 OUTBOX_BATCH_SIZE=50
 ```
 
 Kafka connections use SASL_SSL with SCRAM-SHA-512 and verify the broker
-certificate using `KAFKA_SSL_CA_FILE`. The outbox principal is authorized to
+certificate using the CA file mounted at `/run/secrets/kafka-cert`. The
+launcher mounts it there from `KAFKA_CA_CERTIFICATE_PATH` (default:
+`/home/settiy/kafka-broker_pubk.crt`). The outbox principal is authorized to
 write to and describe topics under the `delivery.` prefix and the
 `delivery-events` topic. Configure broker credentials and ACLs with
 `scripts/start-kafka-container.sh` and `scripts/configure-kafka-acls.sh`.
@@ -53,5 +56,5 @@ docker build \
   outbox_service
 ```
 
-Use `scripts/start-outbox-service.sh` to run the service with read-only CA
-mounting and the configured database URL.
+Use `scripts/start-outbox-service.sh` to run the service with the read-only
+Kafka CA mount and configured database URL.

@@ -50,20 +50,16 @@ func loadSettings() (settings, error) {
 		kafkaEndpoint:     envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername:     strings.TrimSpace(os.Getenv("KAFKA_NOTIFICATION_SERVICE_USERNAME")),
 		kafkaPassword:     os.Getenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD"),
-		kafkaCAFile:       envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/ca.crt"),
+		kafkaCAFile:       "/run/secrets/kafka-cert",
 		consumerGroup:     envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
-		clientCertFile:    strings.TrimSpace(os.Getenv("NOTIFICATION_TLS_CERT_FILE")),
-		clientKeyFile:     strings.TrimSpace(os.Getenv("NOTIFICATION_TLS_KEY_FILE")),
-		gatewayCAFile:     strings.TrimSpace(os.Getenv("GATEWAY_TLS_CA_FILE")),
+		clientCertFile:    "/run/secrets/tls-cert",
+		clientKeyFile:     "/run/secrets/tls-key",
+		gatewayCAFile:     "/run/secrets/gateway-cert",
 		gatewayServerName: envOrDefault("GATEWAY_TLS_SERVER_NAME", "websocket-gateway"),
 	}
 	for name, configured := range map[string]string{
 		"KAFKA_NOTIFICATION_SERVICE_USERNAME": value.kafkaUsername,
 		"KAFKA_NOTIFICATION_SERVICE_PASSWORD": value.kafkaPassword,
-		"KAFKA_SSL_CA_FILE":                   value.kafkaCAFile,
-		"NOTIFICATION_TLS_CERT_FILE":          value.clientCertFile,
-		"NOTIFICATION_TLS_KEY_FILE":           value.clientKeyFile,
-		"GATEWAY_TLS_CA_FILE":                 value.gatewayCAFile,
 	} {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
@@ -252,24 +248,27 @@ func (service notificationService) NotifyEvent(ctx context.Context, message kafk
 	if !isNotificationEvent(eventType) {
 		return false, nil
 	}
-	path, recipientID, err := service.recipient(event)
+	recipients, err := service.recipients(event)
 	if err != nil {
 		return false, err
 	}
-	if path == "" {
+	if len(recipients) == 0 {
 		return false, nil
 	}
-	connections, err := service.connections.FindByUser(ctx, recipientID)
-	if err != nil {
-		return false, err
-	}
-	if len(connections) == 0 {
-		return true, fmt.Errorf("no active gateway connection for recipient %s (%s)", recipientID, eventType)
-	}
-	for _, connection := range connections {
-		if err := service.notifier.Notify(ctx, connection, path, message.Value); err != nil {
-			return true, fmt.Errorf("notify user %s connection %s: %w",
-				recipientID, connection.ConnectionID, err)
+	for _, recipient := range recipients {
+		connections, err := service.connections.FindByUser(ctx, recipient.userID)
+		if err != nil {
+			return true, fmt.Errorf("find %s connections: %w", recipient.role, err)
+		}
+		if len(connections) == 0 {
+			return true, fmt.Errorf("no active gateway connection for %s %s (%s)",
+				recipient.role, recipient.userID, eventType)
+		}
+		for _, connection := range connections {
+			if err := service.notifier.Notify(ctx, connection, recipient.path, message.Value); err != nil {
+				return true, fmt.Errorf("notify %s %s connection %s: %w",
+					recipient.role, recipient.userID, connection.ConnectionID, err)
+			}
 		}
 	}
 	return true, nil
@@ -278,33 +277,59 @@ func (service notificationService) NotifyEvent(ctx context.Context, message kafk
 func isNotificationEvent(eventType string) bool {
 	switch eventType {
 	case "OfferSentToPartner", "DeliveryAssigned", "ItemPickedUp",
-		"PartnerArrivedAtDropoff", "ItemDelivered", "DeliveryCancelled", "DeliveryFailed":
+		"PartnerArrivedAtPickup", "PartnerArrivedAtDropoff", "ItemDelivered",
+		"DeliveryCancelled", "DeliveryFailed":
 		return true
 	default:
 		return false
 	}
 }
 
-func (service notificationService) recipient(event deliveryEvent) (string, string, error) {
+type deliveryRecipient struct {
+	role   string
+	userID string
+	path   string
+}
+
+func (service notificationService) recipients(event deliveryEvent) ([]deliveryRecipient, error) {
 	switch event.eventType() {
-	case "OfferSentToPartner", "DeliveryAssigned":
+	case "OfferSentToPartner":
 		partnerID, err := uuid.Parse(event.deliveryPartnerID())
 		if err != nil {
-			return "", "", invalidEventError{message: "event delivery_partner_id must be a UUID"}
+			return nil, invalidEventError{message: "event delivery_partner_id must be a UUID"}
 		}
-		path := "/delivery"
-		if event.eventType() == "OfferSentToPartner" {
-			path = "/offers"
+		return []deliveryRecipient{{
+			role: "partner", userID: partnerID.String(), path: "/offers",
+		}}, nil
+	case "DeliveryAssigned":
+		partnerID, err := uuid.Parse(event.deliveryPartnerID())
+		if err != nil {
+			return nil, invalidEventError{message: "event delivery_partner_id must be a UUID"}
 		}
-		return path, partnerID.String(), nil
-	case "ItemPickedUp", "PartnerArrivedAtDropoff", "ItemDelivered", "DeliveryCancelled", "DeliveryFailed":
+		recipients := []deliveryRecipient{
+			{role: "partner", userID: partnerID.String(), path: "/delivery"},
+		}
+		if rawCustomerID := event.customerID(); rawCustomerID != "" {
+			customerID, err := uuid.Parse(rawCustomerID)
+			if err != nil {
+				return nil, invalidEventError{message: "event customer_id must be a UUID"}
+			}
+			recipients = append(recipients, deliveryRecipient{
+				role: "customer", userID: customerID.String(), path: "/delivery",
+			})
+		}
+		return recipients, nil
+	case "PartnerArrivedAtPickup", "ItemPickedUp", "PartnerArrivedAtDropoff",
+		"ItemDelivered", "DeliveryCancelled", "DeliveryFailed":
 		customerID, err := uuid.Parse(event.customerID())
 		if err != nil {
-			return "", "", invalidEventError{message: "event customer_id must be a UUID"}
+			return nil, invalidEventError{message: "event customer_id must be a UUID"}
 		}
-		return "/delivery", customerID.String(), nil
+		return []deliveryRecipient{{
+			role: "customer", userID: customerID.String(), path: "/delivery",
+		}}, nil
 	default:
-		return "", "", nil
+		return nil, nil
 	}
 }
 
