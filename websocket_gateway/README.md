@@ -42,7 +42,6 @@ Required environment variables:
 - `REDIS_URL`
 - `TLS_CERT_FILE`
 - `TLS_KEY_FILE`
-- `NOTIFICATION_CLIENT_CA_FILE`
 - `GATEWAY_INSTANCE_URL` (required HTTPS origin, for example
   `https://websocket-gateway:8443`)
 
@@ -53,6 +52,9 @@ Optional environment variables:
 - `NOTIFICATION_CLIENT_DNS_NAME` (default `notification-service`)
 - `WEBSOCKET_ALLOWED_ORIGINS` (comma-separated exact origins; requests without
   an `Origin` header are allowed for native clients)
+
+The notification service CA is bundled in the image and loaded directly from
+`/usr/local/share/ca-certificates/notification-service-ca.crt` at startup.
 
 ## Run
 

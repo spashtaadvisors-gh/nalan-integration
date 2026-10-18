@@ -8,7 +8,8 @@ RUN gofmt -w *.go \
     && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /matching-service .
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates && addgroup -S app && adduser -S -G app
+RUN apk add --no-cache ca-certificates && addgroup -S app && adduser -S -G app app
+
 COPY --from=builder /matching-service /usr/local/bin/matching-service
 USER app
 EXPOSE 8443

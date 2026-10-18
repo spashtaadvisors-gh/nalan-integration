@@ -57,7 +57,7 @@ func loadSettings() (settings, error) {
 		redisPrefix:               envOrDefault("REDIS_CONNECTION_PREFIX", defaultRedisPrefix),
 		certFile:                  strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
 		keyFile:                   strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
-		notificationCAFile:        strings.TrimSpace(os.Getenv("NOTIFICATION_CLIENT_CA_FILE")),
+		notificationCAFile:        "/usr/local/share/ca-certificates/notification-service-ca.crt",
 		notificationClientDNSName: envOrDefault("NOTIFICATION_CLIENT_DNS_NAME", "notification-service"),
 		gatewayInstanceURL:        strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
 		allowedOrigins:            make(map[string]struct{}),
@@ -67,7 +67,6 @@ func loadSettings() (settings, error) {
 		"REDIS_URL":                   cfg.redisURL,
 		"TLS_CERT_FILE":               cfg.certFile,
 		"TLS_KEY_FILE":                cfg.keyFile,
-		"NOTIFICATION_CLIENT_CA_FILE": cfg.notificationCAFile,
 		"GATEWAY_INSTANCE_URL":        cfg.gatewayInstanceURL,
 	} {
 		if value == "" {

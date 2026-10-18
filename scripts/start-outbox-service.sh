@@ -31,10 +31,9 @@ docker run --detach \
   --network "$network" \
   --add-host "host.docker.internal:host-gateway" \
   --restart unless-stopped \
-  --mount "type=bind,source=${ca_certificate_path},target=/run/secrets/kafka/ca.crt,readonly" \
+  --mount "type=bind,source=${ca_certificate_path},target=/run/secrets/kafka-cert,readonly" \
   --env "DATABASE_URL=${database_url}" \
   --env "KAFKA_ENDPOINT=${KAFKA_ENDPOINT:-kafka:9092}" \
-  --env "KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt" \
   --env "KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME=${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME}" \
   --env "KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD=${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD}" \
   --env "OUTBOX_POLL_INTERVAL=${OUTBOX_POLL_INTERVAL:-2s}" \

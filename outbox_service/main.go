@@ -40,7 +40,7 @@ func loadSettings() (settings, error) {
 		kafkaEndpoint: envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME"),
 		kafkaPassword: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD"),
-		kafkaCAFile:   envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/ca.crt"),
+		kafkaCAFile:   "/run/secrets/kafka-cert",
 		pollInterval:  2 * time.Second,
 		batchSize:     50,
 	}
@@ -48,7 +48,6 @@ func loadSettings() (settings, error) {
 		"DATABASE_URL":                         value.databaseURL,
 		"KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME": value.kafkaUsername,
 		"KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD": value.kafkaPassword,
-		"KAFKA_SSL_CA_FILE":                    value.kafkaCAFile,
 	} {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
@@ -101,10 +100,15 @@ type kafkaPublisher struct {
 }
 
 func topicForEventType(eventType string) string {
-	if eventType == "DeliveryRequested" {
+	switch eventType {
+	case "DeliveryRequested", "OfferSentToPartner", "OfferAcceptedByPartner",
+		"OfferRejectedByPartner", "OfferExpired", "DeliveryAssigned",
+		"PartnerArrivedAtPickup", "ItemPickedUp", "PartnerArrivedAtDropoff",
+		"ItemDelivered", "DeliveryCancelled", "DeliveryFailed":
 		return "delivery-events"
+	default:
+		return eventType
 	}
-	return eventType
 }
 
 func (publisher kafkaPublisher) Publish(ctx context.Context, event outboxEvent) error {

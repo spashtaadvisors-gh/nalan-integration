@@ -12,6 +12,32 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
+func TestLoadSettingsUsesMountedSecretPaths(t *testing.T) {
+	t.Setenv("KAFKA_NOTIFICATION_SERVICE_USERNAME", "notification-service")
+	t.Setenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD", "test-password")
+	t.Setenv("KAFKA_SSL_CA_FILE", "/unexpected/kafka-ca")
+	t.Setenv("NOTIFICATION_TLS_CERT_FILE", "/unexpected/cert")
+	t.Setenv("NOTIFICATION_TLS_KEY_FILE", "/unexpected/key")
+	t.Setenv("GATEWAY_TLS_CA_FILE", "/unexpected/gateway-ca")
+
+	value, err := loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings returned error: %v", err)
+	}
+	if value.kafkaCAFile != "/run/secrets/kafka-cert" {
+		t.Errorf("Kafka CA file = %q, want /run/secrets/kafka-cert", value.kafkaCAFile)
+	}
+	if value.clientCertFile != "/run/secrets/tls-cert" {
+		t.Errorf("client certificate file = %q, want /run/secrets/tls-cert", value.clientCertFile)
+	}
+	if value.clientKeyFile != "/run/secrets/tls-key" {
+		t.Errorf("client key file = %q, want /run/secrets/tls-key", value.clientKeyFile)
+	}
+	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
+		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
+	}
+}
+
 type fakeConnectionFinder struct {
 	connections []gatewayConnection
 	err         error
@@ -26,7 +52,13 @@ func (finder *fakeConnectionFinder) FindByUser(_ context.Context, userID string)
 	if finder.emptyFirst && finder.calls == 1 {
 		return nil, nil
 	}
-	return finder.connections, finder.err
+	matched := make([]gatewayConnection, 0, len(finder.connections))
+	for _, connection := range finder.connections {
+		if connection.UserID == userID {
+			matched = append(matched, connection)
+		}
+	}
+	return matched, finder.err
 }
 
 type fakeGatewayNotifier struct {
@@ -115,6 +147,71 @@ func TestNotificationRoutesDeliveryStatusToCustomer(t *testing.T) {
 	}
 }
 
+func TestNotificationRoutesPickupArrivalToCustomer(t *testing.T) {
+	const customerID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	message := []byte(`{"eventType":"PartnerArrivedAtPickup","deliveryId":"bbbbbbbb-bbbb-4bbb-8bbb-cccccccccccc","customer_id":"` + customerID + `"}`)
+	finder := &fakeConnectionFinder{connections: []gatewayConnection{{
+		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		UserID:       customerID,
+		GatewayURL:   "https://gateway-one:8443",
+	}}}
+	notifier := &fakeGatewayNotifier{}
+	service := notificationService{connections: finder, notifier: notifier}
+
+	handled, err := service.NotifyEvent(context.Background(), kafka.Message{Value: message})
+	if err != nil {
+		t.Fatalf("NotifyEvent returned error: %v", err)
+	}
+	if !handled || finder.userID != customerID {
+		t.Fatalf("handled=%t recipient=%q, want customer %q", handled, finder.userID, customerID)
+	}
+	if len(notifier.paths) != 1 || notifier.paths[0] != "/delivery" {
+		t.Fatalf("gateway paths = %v, want /delivery", notifier.paths)
+	}
+}
+
+func TestNotificationRoutesAssignmentToPartnerAndCustomer(t *testing.T) {
+	const partnerID = "7d047326-3289-4a6e-88db-c35ed10865b2"
+	const customerID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	message := []byte(`{"eventType":"DeliveryAssigned","delivery_partner_id":"` + partnerID + `","customer_id":"` + customerID + `"}`)
+	finder := &fakeConnectionFinder{connections: []gatewayConnection{
+		{ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", UserID: partnerID, GatewayURL: "https://gateway-one:8443"},
+		{ConnectionID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", UserID: customerID, GatewayURL: "https://gateway-two:8443"},
+	}}
+	notifier := &fakeGatewayNotifier{}
+	service := notificationService{connections: finder, notifier: notifier}
+	handled, err := service.NotifyEvent(context.Background(), kafka.Message{Value: message})
+	if err != nil {
+		t.Fatalf("NotifyEvent returned error: %v", err)
+	}
+	if !handled || finder.calls != 2 || len(notifier.connections) != 2 {
+		t.Fatalf("handled=%t lookups=%d notifications=%d, want both recipients", handled, finder.calls, len(notifier.connections))
+	}
+	if notifier.connections[0].UserID != partnerID || notifier.connections[1].UserID != customerID {
+		t.Fatalf("notified user IDs = %s, %s", notifier.connections[0].UserID, notifier.connections[1].UserID)
+	}
+}
+
+func TestNotificationKeepsLegacyAssignmentPartnerRouting(t *testing.T) {
+	const partnerID = "7d047326-3289-4a6e-88db-c35ed10865b2"
+	finder := &fakeConnectionFinder{connections: []gatewayConnection{{
+		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		UserID:       partnerID,
+		GatewayURL:   "https://gateway-one:8443",
+	}}}
+	notifier := &fakeGatewayNotifier{}
+	service := notificationService{connections: finder, notifier: notifier}
+	handled, err := service.NotifyEvent(context.Background(), kafka.Message{
+		Value: []byte(`{"eventType":"DeliveryAssigned","partnerUserId":"` + partnerID + `"}`),
+	})
+	if err != nil {
+		t.Fatalf("NotifyEvent returned error: %v", err)
+	}
+	if !handled || finder.userID != partnerID || len(notifier.connections) != 1 {
+		t.Fatalf("handled=%t recipient=%q notifications=%d", handled, finder.userID, len(notifier.connections))
+	}
+}
+
 func TestNotificationWaitsWhenRecipientHasNoActiveConnection(t *testing.T) {
 	const partnerID = "7d047326-3289-4a6e-88db-c35ed10865b2"
 	service := notificationService{
@@ -122,7 +219,7 @@ func TestNotificationWaitsWhenRecipientHasNoActiveConnection(t *testing.T) {
 		notifier:    &fakeGatewayNotifier{},
 	}
 	handled, err := service.NotifyEvent(context.Background(), kafka.Message{
-		Value: []byte(`{"eventType":"DeliveryAssigned","delivery_partner_id":"7d047326-3289-4a6e-88db-c35ed10865b2"}`),
+		Value: []byte(`{"eventType":"DeliveryAssigned","delivery_partner_id":"7d047326-3289-4a6e-88db-c35ed10865b2","customer_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}`),
 	})
 	if !handled || err == nil || !strings.Contains(err.Error(), partnerID) {
 		t.Fatalf("handled=%t err=%v, want active-connection error for %s", handled, err, partnerID)
@@ -134,16 +231,23 @@ func TestConsumerDoesNotCommitUntilRecipientReconnects(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reader := &fakeMessageReader{message: kafka.Message{
-		Value: []byte(`{"eventType":"DeliveryAssigned","delivery_partner_id":"7d047326-3289-4a6e-88db-c35ed10865b2"}`),
+		Value: []byte(`{"eventType":"DeliveryAssigned","delivery_partner_id":"7d047326-3289-4a6e-88db-c35ed10865b2","customer_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}`),
 	}}
 	reader.onCommit = cancel
 	finder := &fakeConnectionFinder{
 		emptyFirst: true,
-		connections: []gatewayConnection{{
-			ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-			UserID:       partnerID,
-			GatewayURL:   "https://gateway-one:8443",
-		}},
+		connections: []gatewayConnection{
+			{
+				ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+				UserID:       partnerID,
+				GatewayURL:   "https://gateway-one:8443",
+			},
+			{
+				ConnectionID: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+				UserID:       "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+				GatewayURL:   "https://gateway-two:8443",
+			},
+		},
 	}
 	notifier := &fakeGatewayNotifier{}
 	service := notificationService{
@@ -154,14 +258,14 @@ func TestConsumerDoesNotCommitUntilRecipientReconnects(t *testing.T) {
 	if err := consumeDeliveryEvents(ctx, reader, service); err != nil {
 		t.Fatalf("consumeDeliveryEvents returned error: %v", err)
 	}
-	if finder.calls != 2 {
-		t.Fatalf("connection lookups = %d, want 2", finder.calls)
+	if finder.calls != 3 {
+		t.Fatalf("connection lookups = %d, want 3", finder.calls)
 	}
 	if reader.commits != 1 {
 		t.Fatalf("commits = %d, want 1 after reconnection", reader.commits)
 	}
-	if len(notifier.connections) != 1 {
-		t.Fatalf("notifications = %d, want 1", len(notifier.connections))
+	if len(notifier.connections) != 2 {
+		t.Fatalf("notifications = %d, want partner and customer", len(notifier.connections))
 	}
 }
 
@@ -216,7 +320,7 @@ func TestNotificationRetriesOperationalFailures(t *testing.T) {
 		notifier:    &fakeGatewayNotifier{},
 	}
 	_, err := service.NotifyEvent(context.Background(), kafka.Message{
-		Value: []byte(`{"eventType":"DeliveryAssigned","delivery_partner_id":"7d047326-3289-4a6e-88db-c35ed10865b2"}`),
+		Value: []byte(`{"eventType":"DeliveryAssigned","delivery_partner_id":"7d047326-3289-4a6e-88db-c35ed10865b2","customer_id":"cccccccc-cccc-4ccc-8ccc-cccccccccccc"}`),
 	})
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("NotifyEvent error = %v, want %v", err, wantErr)

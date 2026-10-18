@@ -84,8 +84,10 @@ func (event deliveryRequestedEvent) pickupCoordinates() (float64, float64, error
 }
 
 type delivery struct {
-	DeliveryID uuid.UUID `gorm:"column:delivery_id;type:uuid;primaryKey"`
-	Status     string    `gorm:"column:status"`
+	DeliveryID     uuid.UUID  `gorm:"column:delivery_id;type:uuid;primaryKey"`
+	CustomerUserID uuid.UUID  `gorm:"column:customer_user_id;type:uuid"`
+	PartnerUserID  *uuid.UUID `gorm:"column:partner_user_id;type:uuid"`
+	Status         string     `gorm:"column:status"`
 }
 
 func (delivery) TableName() string { return "deliveries" }
@@ -119,6 +121,16 @@ type outboxEvent struct {
 }
 
 func (outboxEvent) TableName() string { return "outbox_events" }
+
+type deliveryEventAudit struct {
+	EventID    uuid.UUID `gorm:"column:event_id;type:uuid;primaryKey"`
+	DeliveryID uuid.UUID `gorm:"column:delivery_id;type:uuid"`
+	EventType  string    `gorm:"column:event_type"`
+	Payload    jsonb     `gorm:"column:payload;type:jsonb"`
+	CreatedAt  time.Time `gorm:"column:created_at"`
+}
+
+func (deliveryEventAudit) TableName() string { return "delivery_event_audit" }
 
 type jsonb []byte
 

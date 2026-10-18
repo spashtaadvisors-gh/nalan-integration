@@ -57,6 +57,27 @@ func TestKafkaPublisherRoutesDeliveryRequestedToDeliveryEvents(t *testing.T) {
 	}
 }
 
+func TestKafkaPublisherRoutesDeliveryLifecycleEventsToDeliveryEvents(t *testing.T) {
+	for _, eventType := range []string{
+		"OfferSentToPartner", "OfferAcceptedByPartner", "OfferRejectedByPartner",
+		"OfferExpired", "DeliveryAssigned", "PartnerArrivedAtPickup", "ItemPickedUp",
+		"PartnerArrivedAtDropoff", "ItemDelivered", "DeliveryCancelled", "DeliveryFailed",
+	} {
+		t.Run(eventType, func(t *testing.T) {
+			writer := &recordingKafkaWriter{}
+			publisher := kafkaPublisher{writer: writer}
+			if err := publisher.Publish(context.Background(), outboxEvent{
+				EventID: "event", AggregateID: "delivery", EventType: eventType, Payload: []byte(`{}`),
+			}); err != nil {
+				t.Fatalf("Publish returned error: %v", err)
+			}
+			if got := writer.messages[0].Topic; got != "delivery-events" {
+				t.Fatalf("topic = %q, want delivery-events", got)
+			}
+		})
+	}
+}
+
 func TestKafkaPublisherLeavesOtherEventTypesAsTopics(t *testing.T) {
 	writer := &recordingKafkaWriter{}
 	publisher := kafkaPublisher{writer: writer}
@@ -119,7 +140,7 @@ func TestLoadSettingsValidatesWorkerConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
 	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME", "outbox-service")
 	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD", "secret")
-	t.Setenv("KAFKA_SSL_CA_FILE", "/tmp/ca.crt")
+	t.Setenv("KAFKA_SSL_CA_FILE", "/unexpected/ca.crt")
 	t.Setenv("OUTBOX_POLL_INTERVAL", "500ms")
 	t.Setenv("OUTBOX_BATCH_SIZE", "12")
 
@@ -130,13 +151,16 @@ func TestLoadSettingsValidatesWorkerConfiguration(t *testing.T) {
 	if value.pollInterval != 500*time.Millisecond || value.batchSize != 12 {
 		t.Fatalf("unexpected worker settings: interval=%s batch=%d", value.pollInterval, value.batchSize)
 	}
+	if value.kafkaCAFile != "/run/secrets/kafka-cert" {
+		t.Errorf("Kafka CA file = %q, want /run/secrets/kafka-cert", value.kafkaCAFile)
+	}
 }
 
 func TestLoadSettingsRejectsInvalidBatchConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
 	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME", "outbox-service")
 	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD", "secret")
-	t.Setenv("KAFKA_SSL_CA_FILE", "/tmp/ca.crt")
+	t.Setenv("KAFKA_SSL_CA_FILE", "/unexpected/ca.crt")
 	t.Setenv("OUTBOX_BATCH_SIZE", "0")
 
 	if _, err := loadSettings(); err == nil {

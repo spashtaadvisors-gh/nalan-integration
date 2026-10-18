@@ -112,6 +112,30 @@ func acceptOffer(ctx context.Context, database *gorm.DB, offerID, partnerID uuid
 	err := database.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
 		var offer deliveryOffer
 		if err := transaction.
+			Select("delivery_id").
+			Where("offer_id = ? AND partner_user_id = ?", offerID, partnerID).
+			First(&offer).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errOfferNotAcceptable
+			}
+			return fmt.Errorf("find offer delivery: %w", err)
+		}
+
+		var requested delivery
+		if err := transaction.
+			Select("delivery_id", "customer_user_id", "partner_user_id", "status").
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			First(&requested, "delivery_id = ?", offer.DeliveryID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errOfferNotAcceptable
+			}
+			return fmt.Errorf("load assignable delivery: %w", err)
+		}
+		if requested.PartnerUserID != nil || (requested.Status != "REQUESTED" && requested.Status != "MATCHING") {
+			return errOfferNotAcceptable
+		}
+
+		if err := transaction.
 			Where("offer_id = ? AND partner_user_id = ? AND status = ? AND expires_at > ?",
 				offerID, partnerID, "SENT", time.Now().UTC()).
 			Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -121,6 +145,7 @@ func acceptOffer(ctx context.Context, database *gorm.DB, offerID, partnerID uuid
 			}
 			return fmt.Errorf("load active offer: %w", err)
 		}
+
 		now := time.Now().UTC()
 		result := transaction.Model(&delivery{}).
 			Where("delivery_id = ? AND partner_user_id IS NULL AND status IN ?", offer.DeliveryID, []string{"REQUESTED", "MATCHING"}).
@@ -146,7 +171,9 @@ func acceptOffer(ctx context.Context, database *gorm.DB, offerID, partnerID uuid
 		if result.Error != nil {
 			return fmt.Errorf("cancel remaining delivery offers: %w", result.Error)
 		}
-		if err := createAssignmentOutboxEvents(transaction, offerID, offer.DeliveryID, partnerID, now); err != nil {
+		if err := createAssignmentOutboxEvents(
+			transaction, offerID, offer.DeliveryID, requested.CustomerUserID, partnerID, now,
+		); err != nil {
 			return err
 		}
 		accepted.DeliveryID = offer.DeliveryID
@@ -160,37 +187,42 @@ func acceptOffer(ctx context.Context, database *gorm.DB, offerID, partnerID uuid
 
 func createAssignmentOutboxEvents(
 	transaction *gorm.DB,
-	offerID, deliveryID, partnerID uuid.UUID,
+	offerID, deliveryID, customerID, partnerID uuid.UUID,
 	occurredAt time.Time,
 ) error {
-	payloads := []struct {
+	events := []struct {
 		eventType string
-		payload   any
+		offerID   *uuid.UUID
 	}{
 		{
 			eventType: "OfferAcceptedByPartner",
-			payload: map[string]any{
-				"eventType":     "OfferAcceptedByPartner",
-				"offerId":       offerID,
-				"partnerUserId": partnerID,
-			},
+			offerID:   &offerID,
 		},
 		{
 			eventType: "DeliveryAssigned",
-			payload: map[string]any{
-				"eventType":     "DeliveryAssigned",
-				"deliveryId":    deliveryID,
-				"partnerUserId": partnerID,
-			},
 		},
 	}
-	for _, event := range payloads {
-		payload, err := json.Marshal(event.payload)
+	for _, event := range events {
+		eventID := uuid.New()
+		payloadFields := map[string]any{
+			"event_id":            eventID,
+			"eventType":           event.eventType,
+			"deliveryId":          deliveryID,
+			"customer_id":         customerID,
+			"delivery_partner_id": partnerID,
+			"partnerUserId":       partnerID,
+			"timestamp":           occurredAt,
+			"version":             1,
+		}
+		if event.offerID != nil {
+			payloadFields["offerId"] = *event.offerID
+		}
+		payload, err := json.Marshal(payloadFields)
 		if err != nil {
 			return fmt.Errorf("serialize %s event: %w", event.eventType, err)
 		}
 		if err := transaction.Create(&outboxEvent{
-			EventID:       uuid.New(),
+			EventID:       eventID,
 			AggregateType: "delivery",
 			AggregateID:   deliveryID,
 			EventType:     event.eventType,
@@ -198,6 +230,15 @@ func createAssignmentOutboxEvents(
 			CreatedAt:     occurredAt,
 		}).Error; err != nil {
 			return fmt.Errorf("create %s outbox event: %w", event.eventType, err)
+		}
+		if err := transaction.Create(&deliveryEventAudit{
+			EventID:    eventID,
+			DeliveryID: deliveryID,
+			EventType:  event.eventType,
+			Payload:    jsonb(payload),
+			CreatedAt:  occurredAt,
+		}).Error; err != nil {
+			return fmt.Errorf("audit %s event: %w", event.eventType, err)
 		}
 	}
 	return nil

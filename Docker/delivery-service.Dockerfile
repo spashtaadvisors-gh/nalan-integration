@@ -9,6 +9,7 @@ RUN gofmt -w *.go \
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates && addgroup -S app && adduser -S -G app app
+
 COPY --from=builder /delivery-service /usr/local/bin/delivery-service
 USER app
 EXPOSE 8443
