@@ -1,149 +1,130 @@
-# Mobile App Login Flow
+# Mobile Registration and Login Flow
 
-This document describes authentication for the Routerunner iOS/mobile app.
-Phone-number verification is the user-facing login method. The server-generated
-`user_id` identifies the account permanently, while each device receives its own
-session and tokens.
+The Go mobile auth service implements phone verification, trusted installation
+recognition, bearer-session issuance, and initial profile registration. The
+mobile client calls the public HTTPS origin of `websocket_gateway`; the gateway
+proxies those REST requests to the private mobile auth service. The same bearer
+token is used when the client opens its WebSocket connection.
+Authenticated delivery partners also send location pings to the gateway at
+`POST /api/partners/me/location`; the gateway proxies these requests to the
+private Location Service.
 
 ## Identity and credentials
 
-- Normalize phone numbers to a consistent international format before lookup.
-- Use the verified phone number to find or create an account.
-- Generate an immutable server-side `user_id` for every account.
-- Never use a device identifier as the account identity.
-- Store access and refresh tokens in the iOS Keychain (or the equivalent secure
-  platform storage).
-- Use HTTPS for authentication and `wss://` for WebSocket connections.
+- Phone numbers are normalized to international E.164 form and identify
+  accounts.
+- The app creates a cryptographically random installation secret and stores it
+  in iOS Keychain (or equivalent secure storage). It sends that value as
+  `deviceId`; the service stores only its SHA-256 hash.
+- Session tokens are opaque bearer credentials. The app stores them securely;
+  the service stores only their SHA-256 hashes.
+- Use HTTPS for service requests and `wss://` for WebSocket connections.
 
-An access token should be short-lived. A refresh token should be long-lived,
-revocable, and associated with a specific device session.
+## New user or untrusted installation
 
-## 1. New user installs and registers
+1. The app uses the gateway's public HTTPS origin as its API base URL, generates
+   or loads its installation secret, then calls
+   `POST /api/mobile/auth/start`:
 
-1. The user installs and opens the app.
-2. The app asks for the user's phone number.
-3. The app sends an HTTPS request:
+   ```ts
+   import {
+     mobileAuthStart,
+     mobileAuthVerify,
+     setAuthTokenGetter,
+     setBaseUrl,
+     updateMyPartnerLocation,
+     updateMyProfile,
+   } from "@workspace/api-client-react";
+   import * as SecureStore from "expo-secure-store";
 
-   ```http
-   POST /api/auth/send-phone-otp
+   setBaseUrl("https://<public-gateway-origin>");
+   setAuthTokenGetter(() => SecureStore.getItemAsync("mobile-access-token"));
+
+   const started = await mobileAuthStart({ phone, deviceId });
    ```
 
-4. The server normalizes the number, generates a short-lived one-time code,
-   stores a rate-limited OTP record, and sends the code by SMS.
-5. The user enters the code in the app.
-6. The app sends:
-
-   ```http
-   POST /api/auth/verify-phone-otp
+   ```json
+   {
+     "phone": "+14155550123",
+     "deviceId": "<secure random installation secret, at least 32 characters>"
+   }
    ```
 
-7. The server verifies that the code is valid, unused, and unexpired. It creates
-   a `users` row when the phone number is not already registered and returns the
-   new `user_id`.
-8. The app completes required profile setup, such as display name and role.
-9. The server creates a device session and returns an access token and refresh
-   token.
-10. The app stores the tokens securely and uses the access token for API calls.
+2. For an untrusted installation, the service creates a five-minute,
+   single-use OTP challenge and sends the code using the configured SMS
+   provider. In development only, the response includes `debugCode`.
+3. The user enters the code. The app calls `POST /api/mobile/auth/verify` with
+   `phone`, `deviceId`, and the six-digit `code`, then securely saves the
+   returned token:
 
-The server must not create a second account if the same normalized phone number
-is submitted again.
-
-## 2. Existing user logs in
-
-1. The user opens the app and enters the phone number associated with the
-   account.
-2. The app requests an OTP using:
-
-   ```http
-   POST /api/auth/send-phone-otp
+   ```ts
+   const verified = await mobileAuthVerify({ phone, deviceId, code });
+   await SecureStore.setItemAsync("mobile-access-token", verified.token);
    ```
 
-3. The user enters the received code.
-4. The app submits the code to:
+   For a trusted installation, `started.next === "authenticated"` and
+   `started.token` contains the newly issued token, which the app should also
+   securely save. For a new installation, the response has `next === "otp"`.
+4. The service verifies the code, finds or creates the user using the normalized
+   phone number, trusts the installation, and issues a bearer token. Its
+   response includes `needsRegistration`.
+5. If `needsRegistration` is true, the app completes setup with an authenticated
+   `PUT /api/profiles/me` request. Initial registration requires a role
+   (`customer` or `driver`) and `displayName`:
 
-   ```http
-   POST /api/auth/verify-phone-otp
+   ```json
+   {
+     "role": "customer",
+     "displayName": "Alex"
+   }
    ```
 
-5. The server finds the existing user by normalized phone number and obtains
-   the existing `user_id`.
-6. The server creates or refreshes a device session and returns new access and
-   refresh tokens.
-7. The app stores the tokens in the Keychain and loads the user's profile and
-   deliveries.
-
-The login flow must not replace the user's `user_id`. Existing deliveries,
-profile data, and history remain associated with the same account.
-
-## 3. Existing user moves to a new device
-
-1. The user installs the app on the new device.
-2. The app requests an OTP for the user's existing phone number.
-3. The user verifies the OTP.
-4. The server looks up the existing account:
-
-   ```text
-   normalized phone number -> existing user_id
+   ```ts
+   await updateMyProfile({ role: "customer", displayName: "Alex" });
    ```
 
-5. The server creates a new device session and issues new tokens for the new
-   device. The old device session remains active unless the user signs out of
-   all devices or an administrator revokes it.
-6. The new app stores its tokens securely and loads the existing account data.
-7. The app registers the new device's push-notification token separately from
-   the account identity.
+6. The app uses the secure-store token for authenticated API calls and WebSocket
+   connection setup. The shared client adds the bearer token to profile calls;
+   the gateway forwards it to the auth service, which validates the session.
+7. When a delivery partner shares a location update, the app calls the public
+   gateway with only coordinates. The Location Service validates the bearer
+   session and derives the partner identity from it:
 
-The old and new devices may therefore have different session and refresh-token
-records while sharing the same `user_id`:
+   ```ts
+   await updateMyPartnerLocation({ latitude, longitude });
+   ```
 
-```text
-old device -> session A -> user_id
-new device -> session B -> user_id
-```
+   The endpoint rejects users without a `driver` profile. Do not send a user or
+   partner ID; the server stamps the update time and uses the same ordered Redis
+   upsert as Kafka location events.
 
-If the old device is lost, the user should be able to revoke that device
-session without deleting the account.
+## Returning user
 
-## Token and WebSocket usage
+On a previously trusted installation, `POST /api/mobile/auth/start` returns
+`next: "authenticated"` and a new bearer token. For an unrecognized or revoked
+installation, the user verifies a new OTP; the service returns the existing
+account rather than creating a duplicate.
 
-For authenticated API requests, send the access token as a bearer token:
+The same phone number always resolves to the same user ID. A device secret
+already associated with a different account cannot be transferred merely by
+verifying another phone number.
 
-```http
-Authorization: Bearer <access-token>
-```
+## Sessions and logout
 
-When opening the WebSocket, authenticate the connection with the access token.
-After the gateway verifies the token, the app can subscribe to authorized
-deliveries:
+Mobile sessions are device-scoped and expire after the configured session TTL
+(30 days by default). `POST /api/mobile/auth/logout` revokes the current
+session. The WebSocket gateway checks the same `mobile_sessions` and
+`trusted_mobile_devices` records and disconnects revoked or expired sessions.
+When a token expires, the app should start phone verification again.
 
-```json
-{
-  "type": "subscribe",
-  "delivery_id": "123"
-}
-```
+## Service and SMS configuration
 
-The gateway derives `user_id` from the verified token, checks authorization for
-the delivery, and never trusts a client-supplied user ID.
+The service lives in `mobile_auth_service/`. Apply
+`mobile_auth_service/migrations/001_mobile_auth_challenges.sql` before
+deployment. In production, configure `SMS_PROVIDER_URL`,
+`SMS_PROVIDER_BEARER_TOKEN`, and a secret `OTP_PEPPER` of at least 32
+characters. The SMS endpoint must use HTTPS and accept a JSON body containing
+`phone` and `code`.
 
-When an access token expires, the app refreshes it over HTTPS. If refreshing
-fails, it clears the stored credentials and requires phone verification again.
-After a network disconnect, it reconnects with a valid access token and
-resubscribes to its authorized deliveries.
-
-## Security and recovery requirements
-
-- Expire OTPs quickly and allow each OTP to be used only once.
-- Rate-limit OTP requests, verification attempts, and phone numbers.
-- Avoid logging OTP values, access tokens, or refresh tokens.
-- Use secure transport in every non-local environment.
-- Support explicit logout, refresh-token rotation, and session revocation.
-- Treat a changed or recycled phone number as an account-recovery case; do not
-  automatically merge accounts.
-- Do not put access tokens in WebSocket URL query parameters because URLs may be
-  logged.
-
-The current server already implements phone and email OTP endpoints and stores
-the authenticated user ID in a server session. A mobile-token implementation
-can preserve the same OTP verification steps while replacing the browser-style
-session cookie with device-scoped access and refresh tokens.
+Requests need HTTPS to the public gateway. Never expose OTPs, installation
+secrets, or bearer tokens in logs; do not put bearer tokens in WebSocket URLs.

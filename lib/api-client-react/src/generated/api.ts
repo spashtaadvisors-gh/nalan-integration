@@ -30,6 +30,8 @@ import type {
   MobileAuthStartResult,
   MobileAuthVerifyInput,
   MobileAuthVerifyResult,
+  PartnerLocationInput,
+  PartnerLocationResult,
   Profile,
   ProfileInput,
   RoleSwitchInput,
@@ -44,8 +46,6 @@ type AwaitedInput<T> = PromiseLike<T> | T;
 
       type Awaited<O> = O extends AwaitedInput<infer T> ? T : never;
 
-
-type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
 
 
@@ -72,7 +72,7 @@ export const getHealthCheckUrl = () => {
   return `/api/healthz`
 }
 
-export const healthCheck = async ( options?: Parameters<typeof customFetch>[1]): Promise<HealthStatus> => {
+export const healthCheck = async ( options?: RequestInit): Promise<HealthStatus> => {
 
   return customFetch<HealthStatus>(getHealthCheckUrl(),
   {
@@ -94,16 +94,16 @@ export const getHealthCheckQueryKey = () => {
     }
 
 
-export const getHealthCheckQueryOptions = <TData = Awaited<ReturnType<typeof healthCheck>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof healthCheck>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+export const getHealthCheckQueryOptions = <TData = Awaited<ReturnType<typeof healthCheck>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof healthCheck>>, TError, TData>, }
 ) => {
 
-const {query: queryOptions, request: requestOptions} = options ?? {};
+const {query: queryOptions} = options ?? {};
 
   const queryKey =  queryOptions?.queryKey ?? getHealthCheckQueryKey();
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof healthCheck>>> = ({ signal }) => healthCheck({ signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof healthCheck>>> = ({ signal }) => healthCheck({ signal });
 
 
 
@@ -118,7 +118,7 @@ export type HealthCheckQueryError = ErrorType<unknown>
 
 
 export function useHealthCheck<TData = Awaited<ReturnType<typeof healthCheck>>, TError = ErrorType<unknown>>(
-  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof healthCheck>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof healthCheck>>, TError, TData>, }
 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
@@ -143,7 +143,7 @@ export const getMobileAuthStartUrl = () => {
   return `/api/mobile/auth/start`
 }
 
-export const mobileAuthStart = async (mobileAuthStartInput: MobileAuthStartInput, options?: Parameters<typeof customFetch>[1]): Promise<MobileAuthStartResult> => {
+export const mobileAuthStart = async (mobileAuthStartInput: MobileAuthStartInput, options?: RequestInit): Promise<MobileAuthStartResult> => {
 
   return customFetch<MobileAuthStartResult>(getMobileAuthStartUrl(),
   {
@@ -159,15 +159,15 @@ export const mobileAuthStart = async (mobileAuthStartInput: MobileAuthStartInput
 
 
 export const getMobileAuthStartMutationOptions = <TError = ErrorType<BadRequestResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthStart>>, TError,{data: BodyType<MobileAuthStartInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthStart>>, TError,{data: BodyType<MobileAuthStartInput>}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof mobileAuthStart>>, TError,{data: BodyType<MobileAuthStartInput>}, TContext> => {
 
 const mutationKey = ['mobileAuthStart'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -175,7 +175,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof mobileAuthStart>>, {data: BodyType<MobileAuthStartInput>}> = (props) => {
           const {data} = props ?? {};
 
-          return  mobileAuthStart(data,requestOptions)
+          return  mobileAuthStart(data,)
         }
 
 
@@ -190,7 +190,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type MobileAuthStartMutationError = ErrorType<BadRequestResponse>
 
     export const useMobileAuthStart = <TError = ErrorType<BadRequestResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthStart>>, TError,{data: BodyType<MobileAuthStartInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthStart>>, TError,{data: BodyType<MobileAuthStartInput>}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof mobileAuthStart>>,
         TError,
@@ -208,7 +208,7 @@ export const getMobileAuthVerifyUrl = () => {
   return `/api/mobile/auth/verify`
 }
 
-export const mobileAuthVerify = async (mobileAuthVerifyInput: MobileAuthVerifyInput, options?: Parameters<typeof customFetch>[1]): Promise<MobileAuthVerifyResult> => {
+export const mobileAuthVerify = async (mobileAuthVerifyInput: MobileAuthVerifyInput, options?: RequestInit): Promise<MobileAuthVerifyResult> => {
 
   return customFetch<MobileAuthVerifyResult>(getMobileAuthVerifyUrl(),
   {
@@ -224,15 +224,15 @@ export const mobileAuthVerify = async (mobileAuthVerifyInput: MobileAuthVerifyIn
 
 
 export const getMobileAuthVerifyMutationOptions = <TError = ErrorType<BadRequestResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthVerify>>, TError,{data: BodyType<MobileAuthVerifyInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthVerify>>, TError,{data: BodyType<MobileAuthVerifyInput>}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof mobileAuthVerify>>, TError,{data: BodyType<MobileAuthVerifyInput>}, TContext> => {
 
 const mutationKey = ['mobileAuthVerify'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -240,7 +240,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof mobileAuthVerify>>, {data: BodyType<MobileAuthVerifyInput>}> = (props) => {
           const {data} = props ?? {};
 
-          return  mobileAuthVerify(data,requestOptions)
+          return  mobileAuthVerify(data,)
         }
 
 
@@ -255,7 +255,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type MobileAuthVerifyMutationError = ErrorType<BadRequestResponse>
 
     export const useMobileAuthVerify = <TError = ErrorType<BadRequestResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthVerify>>, TError,{data: BodyType<MobileAuthVerifyInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthVerify>>, TError,{data: BodyType<MobileAuthVerifyInput>}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof mobileAuthVerify>>,
         TError,
@@ -273,7 +273,7 @@ export const getMobileAuthLogoutUrl = () => {
   return `/api/mobile/auth/logout`
 }
 
-export const mobileAuthLogout = async ( options?: Parameters<typeof customFetch>[1]): Promise<SuccessResponse> => {
+export const mobileAuthLogout = async ( options?: RequestInit): Promise<SuccessResponse> => {
 
   return customFetch<SuccessResponse>(getMobileAuthLogoutUrl(),
   {
@@ -289,15 +289,15 @@ export const mobileAuthLogout = async ( options?: Parameters<typeof customFetch>
 
 
 export const getMobileAuthLogoutMutationOptions = <TError = ErrorType<UnauthorizedResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthLogout>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthLogout>>, TError,void, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof mobileAuthLogout>>, TError,void, TContext> => {
 
 const mutationKey = ['mobileAuthLogout'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -305,7 +305,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof mobileAuthLogout>>, void> = () => {
 
 
-          return  mobileAuthLogout(requestOptions)
+          return  mobileAuthLogout()
         }
 
 
@@ -320,7 +320,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type MobileAuthLogoutMutationError = ErrorType<UnauthorizedResponse>
 
     export const useMobileAuthLogout = <TError = ErrorType<UnauthorizedResponse>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthLogout>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mobileAuthLogout>>, TError,void, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof mobileAuthLogout>>,
         TError,
@@ -338,7 +338,7 @@ export const getGetMyProfileUrl = () => {
   return `/api/profiles/me`
 }
 
-export const getMyProfile = async ( options?: Parameters<typeof customFetch>[1]): Promise<Profile> => {
+export const getMyProfile = async ( options?: RequestInit): Promise<Profile> => {
 
   return customFetch<Profile>(getGetMyProfileUrl(),
   {
@@ -360,16 +360,16 @@ export const getGetMyProfileQueryKey = () => {
     }
 
 
-export const getGetMyProfileQueryOptions = <TData = Awaited<ReturnType<typeof getMyProfile>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMyProfile>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+export const getGetMyProfileQueryOptions = <TData = Awaited<ReturnType<typeof getMyProfile>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMyProfile>>, TError, TData>, }
 ) => {
 
-const {query: queryOptions, request: requestOptions} = options ?? {};
+const {query: queryOptions} = options ?? {};
 
   const queryKey =  queryOptions?.queryKey ?? getGetMyProfileQueryKey();
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMyProfile>>> = ({ signal }) => getMyProfile({ signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMyProfile>>> = ({ signal }) => getMyProfile({ signal });
 
 
 
@@ -384,7 +384,7 @@ export type GetMyProfileQueryError = ErrorType<unknown>
 
 
 export function useGetMyProfile<TData = Awaited<ReturnType<typeof getMyProfile>>, TError = ErrorType<unknown>>(
-  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMyProfile>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMyProfile>>, TError, TData>, }
 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
@@ -409,7 +409,7 @@ export const getUpdateMyProfileUrl = () => {
   return `/api/profiles/me`
 }
 
-export const updateMyProfile = async (profileInput: ProfileInput, options?: Parameters<typeof customFetch>[1]): Promise<Profile> => {
+export const updateMyProfile = async (profileInput: ProfileInput, options?: RequestInit): Promise<Profile> => {
 
   return customFetch<Profile>(getUpdateMyProfileUrl(),
   {
@@ -425,15 +425,15 @@ export const updateMyProfile = async (profileInput: ProfileInput, options?: Para
 
 
 export const getUpdateMyProfileMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMyProfile>>, TError,{data: BodyType<ProfileInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMyProfile>>, TError,{data: BodyType<ProfileInput>}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof updateMyProfile>>, TError,{data: BodyType<ProfileInput>}, TContext> => {
 
 const mutationKey = ['updateMyProfile'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -441,7 +441,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateMyProfile>>, {data: BodyType<ProfileInput>}> = (props) => {
           const {data} = props ?? {};
 
-          return  updateMyProfile(data,requestOptions)
+          return  updateMyProfile(data,)
         }
 
 
@@ -456,7 +456,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type UpdateMyProfileMutationError = ErrorType<unknown>
 
     export const useUpdateMyProfile = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMyProfile>>, TError,{data: BodyType<ProfileInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMyProfile>>, TError,{data: BodyType<ProfileInput>}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof updateMyProfile>>,
         TError,
@@ -474,7 +474,7 @@ export const getSwitchMyRoleUrl = () => {
   return `/api/profiles/me/switch-role`
 }
 
-export const switchMyRole = async (roleSwitchInput: RoleSwitchInput, options?: Parameters<typeof customFetch>[1]): Promise<Profile> => {
+export const switchMyRole = async (roleSwitchInput: RoleSwitchInput, options?: RequestInit): Promise<Profile> => {
 
   return customFetch<Profile>(getSwitchMyRoleUrl(),
   {
@@ -490,15 +490,15 @@ export const switchMyRole = async (roleSwitchInput: RoleSwitchInput, options?: P
 
 
 export const getSwitchMyRoleMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof switchMyRole>>, TError,{data: BodyType<RoleSwitchInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof switchMyRole>>, TError,{data: BodyType<RoleSwitchInput>}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof switchMyRole>>, TError,{data: BodyType<RoleSwitchInput>}, TContext> => {
 
 const mutationKey = ['switchMyRole'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -506,7 +506,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof switchMyRole>>, {data: BodyType<RoleSwitchInput>}> = (props) => {
           const {data} = props ?? {};
 
-          return  switchMyRole(data,requestOptions)
+          return  switchMyRole(data,)
         }
 
 
@@ -521,7 +521,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type SwitchMyRoleMutationError = ErrorType<unknown>
 
     export const useSwitchMyRole = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof switchMyRole>>, TError,{data: BodyType<RoleSwitchInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof switchMyRole>>, TError,{data: BodyType<RoleSwitchInput>}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof switchMyRole>>,
         TError,
@@ -529,6 +529,71 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
         TContext
       > => {
       return useMutation(getSwitchMyRoleMutationOptions(options));
+    }
+
+export const getUpdateMyPartnerLocationUrl = () => {
+
+
+
+
+  return `/api/partners/me/location`
+}
+
+export const updateMyPartnerLocation = async (partnerLocationInput: PartnerLocationInput, options?: RequestInit): Promise<PartnerLocationResult> => {
+
+  return customFetch<PartnerLocationResult>(getUpdateMyPartnerLocationUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(partnerLocationInput)
+  }
+);}
+
+
+
+
+
+export const getUpdateMyPartnerLocationMutationOptions = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMyPartnerLocation>>, TError,{data: BodyType<PartnerLocationInput>}, TContext>, }
+): UseMutationOptions<Awaited<ReturnType<typeof updateMyPartnerLocation>>, TError,{data: BodyType<PartnerLocationInput>}, TContext> => {
+
+const mutationKey = ['updateMyPartnerLocation'];
+const {mutation: mutationOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateMyPartnerLocation>>, {data: BodyType<PartnerLocationInput>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  updateMyPartnerLocation(data,)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateMyPartnerLocationMutationResult = NonNullable<Awaited<ReturnType<typeof updateMyPartnerLocation>>>
+    export type UpdateMyPartnerLocationMutationBody = BodyType<PartnerLocationInput>
+    export type UpdateMyPartnerLocationMutationError = ErrorType<BadRequestResponse | UnauthorizedResponse | void>
+
+    export const useUpdateMyPartnerLocation = <TError = ErrorType<BadRequestResponse | UnauthorizedResponse | void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateMyPartnerLocation>>, TError,{data: BodyType<PartnerLocationInput>}, TContext>, }
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateMyPartnerLocation>>,
+        TError,
+        {data: BodyType<PartnerLocationInput>},
+        TContext
+      > => {
+      return useMutation(getUpdateMyPartnerLocationMutationOptions(options));
     }
 
 export const getListDeliveriesUrl = (params?: ListDeliveriesParams,) => {
@@ -546,7 +611,7 @@ export const getListDeliveriesUrl = (params?: ListDeliveriesParams,) => {
   return stringifiedParams.length > 0 ? `/api/deliveries?${stringifiedParams}` : `/api/deliveries`
 }
 
-export const listDeliveries = async (params?: ListDeliveriesParams, options?: Parameters<typeof customFetch>[1]): Promise<Delivery[]> => {
+export const listDeliveries = async (params?: ListDeliveriesParams, options?: RequestInit): Promise<Delivery[]> => {
 
   return customFetch<Delivery[]>(getListDeliveriesUrl(params),
   {
@@ -568,16 +633,16 @@ export const getListDeliveriesQueryKey = (params?: ListDeliveriesParams,) => {
     }
 
 
-export const getListDeliveriesQueryOptions = <TData = Awaited<ReturnType<typeof listDeliveries>>, TError = ErrorType<unknown>>(params?: ListDeliveriesParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listDeliveries>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+export const getListDeliveriesQueryOptions = <TData = Awaited<ReturnType<typeof listDeliveries>>, TError = ErrorType<unknown>>(params?: ListDeliveriesParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listDeliveries>>, TError, TData>, }
 ) => {
 
-const {query: queryOptions, request: requestOptions} = options ?? {};
+const {query: queryOptions} = options ?? {};
 
   const queryKey =  queryOptions?.queryKey ?? getListDeliveriesQueryKey(params);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof listDeliveries>>> = ({ signal }) => listDeliveries(params, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listDeliveries>>> = ({ signal }) => listDeliveries(params, { signal });
 
 
 
@@ -592,7 +657,7 @@ export type ListDeliveriesQueryError = ErrorType<unknown>
 
 
 export function useListDeliveries<TData = Awaited<ReturnType<typeof listDeliveries>>, TError = ErrorType<unknown>>(
- params?: ListDeliveriesParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listDeliveries>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+ params?: ListDeliveriesParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listDeliveries>>, TError, TData>, }
 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
@@ -617,7 +682,7 @@ export const getCreateDeliveryUrl = () => {
   return `/api/deliveries`
 }
 
-export const createDelivery = async (deliveryInput: DeliveryInput, options?: Parameters<typeof customFetch>[1]): Promise<Delivery> => {
+export const createDelivery = async (deliveryInput: DeliveryInput, options?: RequestInit): Promise<Delivery> => {
 
   return customFetch<Delivery>(getCreateDeliveryUrl(),
   {
@@ -633,15 +698,15 @@ export const createDelivery = async (deliveryInput: DeliveryInput, options?: Par
 
 
 export const getCreateDeliveryMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDelivery>>, TError,{data: BodyType<DeliveryInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDelivery>>, TError,{data: BodyType<DeliveryInput>}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof createDelivery>>, TError,{data: BodyType<DeliveryInput>}, TContext> => {
 
 const mutationKey = ['createDelivery'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -649,7 +714,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof createDelivery>>, {data: BodyType<DeliveryInput>}> = (props) => {
           const {data} = props ?? {};
 
-          return  createDelivery(data,requestOptions)
+          return  createDelivery(data,)
         }
 
 
@@ -664,7 +729,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type CreateDeliveryMutationError = ErrorType<unknown>
 
     export const useCreateDelivery = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDelivery>>, TError,{data: BodyType<DeliveryInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createDelivery>>, TError,{data: BodyType<DeliveryInput>}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof createDelivery>>,
         TError,
@@ -682,7 +747,7 @@ export const getGetDeliveryUrl = (id: number,) => {
   return `/api/deliveries/${id}`
 }
 
-export const getDelivery = async (id: number, options?: Parameters<typeof customFetch>[1]): Promise<Delivery> => {
+export const getDelivery = async (id: number, options?: RequestInit): Promise<Delivery> => {
 
   return customFetch<Delivery>(getGetDeliveryUrl(id),
   {
@@ -704,16 +769,16 @@ export const getGetDeliveryQueryKey = (id: number,) => {
     }
 
 
-export const getGetDeliveryQueryOptions = <TData = Awaited<ReturnType<typeof getDelivery>>, TError = ErrorType<unknown>>(id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDelivery>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+export const getGetDeliveryQueryOptions = <TData = Awaited<ReturnType<typeof getDelivery>>, TError = ErrorType<unknown>>(id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDelivery>>, TError, TData>, }
 ) => {
 
-const {query: queryOptions, request: requestOptions} = options ?? {};
+const {query: queryOptions} = options ?? {};
 
   const queryKey =  queryOptions?.queryKey ?? getGetDeliveryQueryKey(id);
 
 
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDelivery>>> = ({ signal }) => getDelivery(id, { signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDelivery>>> = ({ signal }) => getDelivery(id, { signal });
 
 
 
@@ -728,7 +793,7 @@ export type GetDeliveryQueryError = ErrorType<unknown>
 
 
 export function useGetDelivery<TData = Awaited<ReturnType<typeof getDelivery>>, TError = ErrorType<unknown>>(
- id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDelivery>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+ id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDelivery>>, TError, TData>, }
 
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
@@ -754,7 +819,7 @@ export const getUpdateDeliveryUrl = (id: number,) => {
 }
 
 export const updateDelivery = async (id: number,
-    deliveryUpdate: DeliveryUpdate, options?: Parameters<typeof customFetch>[1]): Promise<Delivery> => {
+    deliveryUpdate: DeliveryUpdate, options?: RequestInit): Promise<Delivery> => {
 
   return customFetch<Delivery>(getUpdateDeliveryUrl(id),
   {
@@ -770,15 +835,15 @@ export const updateDelivery = async (id: number,
 
 
 export const getUpdateDeliveryMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateDelivery>>, TError,{id: number;data: BodyType<DeliveryUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateDelivery>>, TError,{id: number;data: BodyType<DeliveryUpdate>}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof updateDelivery>>, TError,{id: number;data: BodyType<DeliveryUpdate>}, TContext> => {
 
 const mutationKey = ['updateDelivery'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -786,7 +851,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateDelivery>>, {id: number;data: BodyType<DeliveryUpdate>}> = (props) => {
           const {id,data} = props ?? {};
 
-          return  updateDelivery(id,data,requestOptions)
+          return  updateDelivery(id,data,)
         }
 
 
@@ -801,7 +866,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type UpdateDeliveryMutationError = ErrorType<unknown>
 
     export const useUpdateDelivery = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateDelivery>>, TError,{id: number;data: BodyType<DeliveryUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateDelivery>>, TError,{id: number;data: BodyType<DeliveryUpdate>}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof updateDelivery>>,
         TError,
@@ -819,7 +884,7 @@ export const getDeleteDeliveryUrl = (id: number,) => {
   return `/api/deliveries/${id}`
 }
 
-export const deleteDelivery = async (id: number, options?: Parameters<typeof customFetch>[1]): Promise<void> => {
+export const deleteDelivery = async (id: number, options?: RequestInit): Promise<void> => {
 
   return customFetch<void>(getDeleteDeliveryUrl(id),
   {
@@ -835,15 +900,15 @@ export const deleteDelivery = async (id: number, options?: Parameters<typeof cus
 
 
 export const getDeleteDeliveryMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteDelivery>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteDelivery>>, TError,{id: number}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof deleteDelivery>>, TError,{id: number}, TContext> => {
 
 const mutationKey = ['deleteDelivery'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -851,7 +916,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteDelivery>>, {id: number}> = (props) => {
           const {id} = props ?? {};
 
-          return  deleteDelivery(id,requestOptions)
+          return  deleteDelivery(id,)
         }
 
 
@@ -866,7 +931,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type DeleteDeliveryMutationError = ErrorType<unknown>
 
     export const useDeleteDelivery = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteDelivery>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteDelivery>>, TError,{id: number}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof deleteDelivery>>,
         TError,
@@ -884,7 +949,7 @@ export const getClaimDeliveryUrl = (id: number,) => {
   return `/api/deliveries/${id}/claim`
 }
 
-export const claimDelivery = async (id: number, options?: Parameters<typeof customFetch>[1]): Promise<Delivery> => {
+export const claimDelivery = async (id: number, options?: RequestInit): Promise<Delivery> => {
 
   return customFetch<Delivery>(getClaimDeliveryUrl(id),
   {
@@ -900,15 +965,15 @@ export const claimDelivery = async (id: number, options?: Parameters<typeof cust
 
 
 export const getClaimDeliveryMutationOptions = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof claimDelivery>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof claimDelivery>>, TError,{id: number}, TContext>, }
 ): UseMutationOptions<Awaited<ReturnType<typeof claimDelivery>>, TError,{id: number}, TContext> => {
 
 const mutationKey = ['claimDelivery'];
-const {mutation: mutationOptions, request: requestOptions} = options ?
+const {mutation: mutationOptions} = options ?
       options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
       options
       : {...options, mutation: {...options.mutation, mutationKey}}
-      : {mutation: { mutationKey, }, request: undefined};
+      : {mutation: { mutationKey, }};
 
 
 
@@ -916,7 +981,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
       const mutationFn: MutationFunction<Awaited<ReturnType<typeof claimDelivery>>, {id: number}> = (props) => {
           const {id} = props ?? {};
 
-          return  claimDelivery(id,requestOptions)
+          return  claimDelivery(id,)
         }
 
 
@@ -931,7 +996,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type ClaimDeliveryMutationError = ErrorType<unknown>
 
     export const useClaimDelivery = <TError = ErrorType<unknown>,
-    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof claimDelivery>>, TError,{id: number}, TContext>, request?: SecondParameter<typeof customFetch>}
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof claimDelivery>>, TError,{id: number}, TContext>, }
  ): UseMutationResult<
         Awaited<ReturnType<typeof claimDelivery>>,
         TError,

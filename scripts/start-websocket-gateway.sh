@@ -35,6 +35,10 @@ docker run --detach \
   --env "TLS_CERT_FILE=${server_certificate_path}" \
   --env "TLS_KEY_FILE=${server_private_key_path}" \
   --env "NOTIFICATION_CLIENT_DNS_NAME=${NOTIFICATION_CLIENT_DNS_NAME:-notification-service}" \
+  --env "DELIVERY_SERVICE_URL=${DELIVERY_SERVICE_URL:-https://delivery-service:8443}" \
+  --env "DELIVERY_SERVICE_CA_FILE=${DELIVERY_SERVICE_CA_FILE:-/usr/local/share/ca-certificates/delivery-service-ca.crt}" \
+  --env "MOBILE_AUTH_SERVICE_URL=${MOBILE_AUTH_SERVICE_URL:-http://mobile-auth-service:8080}" \
+  --env "LOCATION_SERVICE_URL=${LOCATION_SERVICE_URL:-http://location-service:8081}" \
   --env "GATEWAY_INSTANCE_URL=${GATEWAY_INSTANCE_URL:-https://websocket-gateway:8443}" \
   --env "REDIS_CONNECTION_PREFIX=${REDIS_CONNECTION_PREFIX:-routerunner:ws}" \
   --env "WEBSOCKET_ALLOWED_ORIGINS=${WEBSOCKET_ALLOWED_ORIGINS:-}" \

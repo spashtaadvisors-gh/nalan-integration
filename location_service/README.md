@@ -18,11 +18,21 @@ succeeds; equal or older timestamps are ignored and safely acknowledged.
 Existing freshness entries stored as Unix milliseconds are compared in their
 original millisecond format before being upgraded to the precise timestamp.
 
+The service also accepts `POST /location` on its private HTTP listener
+(`LISTEN_ADDR`, default `:8081`). The public mobile route is
+`POST /api/partners/me/location` on the WebSocket Gateway, with a JSON body
+containing `latitude` and `longitude`. The gateway forwards the bearer token;
+the Location Service hashes it and validates the active session, trusted
+device, and `driver` profile in PostgreSQL. Partner identity and the update
+timestamp are derived by the service, not accepted from the client. HTTP pings
+use the same atomic Redis upsert and timestamp ordering as Kafka events.
+
 ## Configuration
 
 Required:
 
 ```text
+DATABASE_URL
 KAFKA_LOCATION_SERVICE_USERNAME
 KAFKA_LOCATION_SERVICE_PASSWORD
 ```
@@ -30,6 +40,7 @@ KAFKA_LOCATION_SERVICE_PASSWORD
 Optional:
 
 ```text
+LISTEN_ADDR=:8081
 REDIS_URL=redis://redis:6379/0
 REDIS_PARTNER_GEO_KEY=routerunner:partners:locations
 REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY=partner-location-updated-at

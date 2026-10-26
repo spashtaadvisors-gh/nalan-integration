@@ -58,6 +58,16 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RoleSwitchInput" } } } }
       responses:
         "200": { description: Updated profile, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+  /partners/me/location:
+    post:
+      operationId: updateMyPartnerLocation
+      tags: [partners]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PartnerLocationInput" } } } }
+      responses:
+        "200": { description: Location accepted, content: { application/json: { schema: { $ref: "#/components/schemas/PartnerLocationResult" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { description: Authenticated user is not a delivery partner }
   /deliveries:
     get:
       operationId: listDeliveries
@@ -120,6 +130,19 @@ components:
       type: object
       properties: { role: { type: string, enum: [customer, driver, admin] }, currentLat: { type: [number, "null"] }, currentLng: { type: [number, "null"] }, isAvailable: { type: boolean }, displayName: { type: [string, "null"] }, phone: { type: [string, "null"] }, defaultAddress: { type: [string, "null"] }, defaultAddressLat: { type: [number, "null"] }, defaultAddressLng: { type: [number, "null"] }, serviceRadiusKm: { type: [number, "null"] }, maxWeightKg: { type: [number, "null"] }, allowRoleSwitching: { type: boolean } }
     RoleSwitchInput: { type: object, properties: { role: { type: string, enum: [customer, driver] } }, required: [role] }
+    PartnerLocationInput:
+      type: object
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+      required: [latitude, longitude]
+      additionalProperties: false
+    PartnerLocationResult:
+      type: object
+      properties:
+        updated: { type: boolean }
+        timestamp: { type: string, format: date-time }
+      required: [updated, timestamp]
     DeliveryInput:
       type: object
       properties: { pickupAddress: { type: string }, pickupLat: { type: number }, pickupLng: { type: number }, dropoffAddress: { type: string }, dropoffLat: { type: number }, dropoffLng: { type: number }, description: { type: string }, price: { type: number }, weightKg: { type: [number, "null"] }, notes: { type: [string, "null"] } }
