@@ -20,7 +20,6 @@ TOPICS: tuple[str, ...] = (
     "delivery.partner_notifications.v1",
     "partner.location.v1",
     "delivery-events",
-    "partner-location",
     "partner-status",
     "payment-events",
 )

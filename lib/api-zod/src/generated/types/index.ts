@@ -21,7 +21,6 @@ export * from './mobileAuthStartResultNext';
 export * from './mobileAuthVerifyInput';
 export * from './mobileAuthVerifyResult';
 export * from './partnerLocationInput';
-export * from './partnerLocationResult';
 export * from './profile';
 export * from './profileInput';
 export * from './profileInputRole';

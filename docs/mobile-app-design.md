@@ -7,7 +7,7 @@ keeping delivery state consistent:
 
 1. Match a new delivery request with available delivery partners within a
    one-mile pickup radius.
-2. Ingest delivery-partner location pings, process them asynchronously, and
+2. Ingest delivery-partner location pings over the authenticated API and
    maintain the latest location in Redis GEO.
 3. Push delivery-status and location changes to connected mobile clients in
    real time.
@@ -35,7 +35,6 @@ flowchart LR
 
     subgraph kafka[Kafka cluster]
         deliveryEvents[(delivery-events)]
-        partnerLocation[(partner-location)]
         partnerStatus[(partner-status)]
         paymentEvents[(payment-events)]
     end
@@ -73,11 +72,8 @@ flowchart LR
     matching -->|candidate requests and partners| optimizer
     optimizer -->|optimized assignments| matching
 
-    gateway -->|validated GPS events; key=delivery_partner_id| partnerLocation
+    gateway -->|authenticated coordinates| ingest
     partner -->|delivery lifecycle updates| deliveryEvents
-    partnerLocation --> ingest
-    partnerLocation --> tracking
-    partnerLocation --> analytics
     ingest -->|GEOADD / freshness metadata| redis
     matching -->|nearby partner lookup| redis
     customerTracking --> ws
@@ -98,9 +94,9 @@ flowchart LR
 | Path | Transport | Purpose |
 | --- | --- | --- |
 | Mobile app to API gateway | HTTPS | Create deliveries, accept offers, update status, submit location pings |
-| API gateway to services | Internal HTTPS/gRPC | Authentication, authorization, and command routing |
+| API gateway to services | Internal HTTPS/gRPC | Authentication, authorization, command routing, and location pings |
 | Services to Kafka | Kafka producers | Durable asynchronous events and fan-out |
-| Kafka to services | Kafka consumers | Matching, location persistence, and real-time updates |
+| Kafka to services | Kafka consumers | Matching and asynchronous event processing |
 | WebSocket gateway to mobile apps | WebSocket | Low-latency delivery status, offers, and partner location updates |
 | Services to PostgreSQL | PostgreSQL transactions | Users, addresses, delivery partners, deliveries, offers, payments, event outbox, and delivery event audit |
 | Location Service to Redis | Redis GEO | Latest partner coordinates and location freshness |
@@ -208,24 +204,20 @@ assignment.
 
 **Responsibility**
 
-- Consume validated location pings from `partner-location` and update the
-  partner's latest location in Redis GEO.
+- Accept authenticated location pings from the WebSocket Gateway and update
+  the partner's latest location in Redis GEO.
 
-The upstream authenticated ingestion path validates latitude, longitude,
-timestamp, and partner identity before publishing. The Kafka record key is
-`delivery_partner_id`; its JSON value contains
-`partnerId`, `latitude`, `longitude`, and an RFC3339 `timestamp`. The
-`partnerId` must match the key. The Location Service writes the latest
-coordinates and timestamp atomically to Redis and commits the Kafka offset
-only after that write succeeds. Equal or older timestamps are ignored so
-out-of-order Kafka delivery cannot move a partner backwards in time.
+The WebSocket Gateway forwards the bearer token and coordinates. The Location
+Service validates the active session, trusted device, and driver profile in
+PostgreSQL, then derives the partner identity and timestamp itself. It writes
+the latest coordinates and timestamp atomically to Redis. Equal or older
+timestamps are ignored so a delayed request cannot move a partner backwards
+in time.
 The Redis GEO index is `routerunner:partners:locations`; its member is
 `partnerId`, and its GEO coordinates are longitude followed by latitude. The
 `partner-location-updated-at` hash stores each partner's latest UTC timestamp
 at nanosecond precision for matching freshness checks.
-Invalid messages should be routed to the team's configured operational
-failure handling with the validation reason. Do not create a separate
-application Kafka topic for this path.
+Invalid requests receive an appropriate client or service error response.
 
 Location data is high volume. Redis GEO holds the latest location for matching
 and tracking; define an explicit retention policy for any separately retained
@@ -304,17 +296,16 @@ resubscribes; this makes missed WebSocket messages recoverable.
 Kafka is the reliable transport, not the system of record. Use replication
 factor three in production, `acks=all`, idempotent producers, and explicit
 consumer groups. Enable retries with bounded backoff and operational failure
-handling without adding application topics to the four-topic design.
+handling without adding application topics to the three-topic design.
 
-The canonical application Kafka topic names are exactly these four:
-`delivery-events`, `partner-location`, `partner-status`, and
-`payment-events`. Event types are message values within these topics, not
-additional topics. Do not use the former dotted, version-suffixed topic names.
+The canonical application Kafka topic names are `delivery-events`,
+`partner-status`, and `payment-events`. Event types are message values within
+these topics, not additional topics. Do not use the former dotted,
+version-suffixed topic names.
 
 | Topic | Purpose and events | Producers | Consumers | Key |
 | --- | --- | --- | --- | --- |
 | `delivery-events` | Delivery lifecycle and assignment: `DeliveryRequested`, `OfferSentToPartner`, `OfferAcceptedByPartner`, `OfferRejectedByPartner`, `OfferExpired`, `DeliveryAssigned`, `PartnerArrivedAtPickup`, `ItemPickedUp`, `PartnerArrivedAtDropoff`, `ItemDelivered`, `DeliveryCancelled`, `DeliveryFailed` | Delivery Service, Matching Service, Driver App Service | Notification Service, Analytics Service, Payment Service, Customer Tracking Service, Delivery Query Service | `deliveryId` |
-| `partner-location` | Real-time GPS updates | API Gateway / Location Ingestion | Location Service, Matching Service, Tracking Service, Analytics Service | `delivery_partner_id` (partner ID) |
 | `partner-status` | Availability: `PartnerOnline`, `PartnerOffline`, `PartnerAvailable`, `PartnerBusy` | Driver App, Assignment Service | Matching Service, Analytics Service | `partnerId` |
 | `payment-events` | Payment processing and payouts: `PaymentAuthorized`, `PaymentCaptured`, `PaymentFailed`, `PartnerPayoutInitiated`, `PartnerPayoutCompleted`, `RefundIssued` | Payment Service | Finance Service, Analytics Service, Notification Service | `deliveryId` |
 
@@ -323,9 +314,7 @@ per-partner ordering. Use a schema registry with backward-compatible schemas
 and include an event identifier, timestamp, producer service, trace identifier,
 and schema version in event envelopes. The event type and payload fields are
 topic-specific; for example, `delivery-events` carries `eventType`,
-`deliveryId`, and `timestamp`, while `partner-location` carries `partnerId`,
-`latitude`, `longitude`, and `timestamp`; its Kafka record key is the
-`delivery_partner_id`.
+`deliveryId`, and `timestamp`.
 
 To avoid the dual-write problem, services that update PostgreSQL and publish an
 event must write an outbox row in the same transaction. An outbox publisher
@@ -392,13 +381,11 @@ remain idempotent; the current DDL does not define a generic
 
 ### Partner location update
 
-1. The partner sends an authenticated ping with `partnerId`, coordinates, and
-   `timestamp`.
-2. The Location Service consumes the keyed event from `partner-location`,
-   atomically updates the partner's latest Redis GEO position and freshness
-   timestamp, and ignores equal or older coordinates.
-4. Tracking and Analytics consume location events; the WebSocket Gateway sends
-   the latest location to subscribers for the partner's active delivery.
+1. The partner sends coordinates and a bearer token through the public
+   gateway route.
+2. The Location Service validates the session, then atomically updates the
+   partner's latest Redis GEO position and freshness timestamp, ignoring
+   equal or older coordinates.
 
 ### Delivery status update
 
