@@ -30,7 +30,6 @@ export const MobileAuthStartResultNext = {
   authenticated: 'authenticated',
   otp: 'otp',
 } as const;
-
 export interface MobileAuthStartResult {
   next: MobileAuthStartResultNext;
   token?: string;
@@ -144,6 +143,24 @@ export const RoleSwitchInputRole = {
 
 export interface RoleSwitchInput {
   role: RoleSwitchInputRole;
+}
+
+export interface PartnerLocationInput {
+  /**
+     * @minimum -90
+     * @maximum 90
+     */
+  latitude: number;
+  /**
+     * @minimum -180
+     * @maximum 180
+     */
+  longitude: number;
+}
+
+export interface PartnerLocationResult {
+  updated: boolean;
+  timestamp: string;
 }
 
 export interface DeliveryInput {

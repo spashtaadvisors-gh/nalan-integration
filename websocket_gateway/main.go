@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/signal"
@@ -28,12 +30,17 @@ import (
 )
 
 const (
-	defaultListenAddress = ":8443"
-	defaultRedisPrefix   = "routerunner:ws"
-	connectionTTL        = 90 * time.Second
-	pingInterval         = 25 * time.Second
-	pongTimeout          = 60 * time.Second
-	maxMessageSize       = 16 * 1024
+	defaultListenAddress   = ":8443"
+	defaultRedisPrefix     = "routerunner:ws"
+	defaultDeliveryURL     = "https://delivery-service:8443"
+	defaultMobileAuthURL   = "http://mobile-auth-service:8080"
+	defaultLocationURL     = "http://location-service:8081"
+	connectionTTL          = 90 * time.Second
+	pingInterval           = 25 * time.Second
+	pongTimeout            = 60 * time.Second
+	maxMessageSize         = 16 * 1024
+	maxAuthRequestSize     = 16 * 1024
+	maxLocationRequestSize = 4 * 1024
 )
 
 type settings struct {
@@ -46,6 +53,10 @@ type settings struct {
 	notificationCAFile        string
 	notificationClientDNSName string
 	gatewayInstanceURL        string
+	deliveryServiceURL        string
+	deliveryServiceCAFile     string
+	mobileAuthServiceURL      string
+	locationServiceURL        string
 	allowedOrigins            map[string]struct{}
 }
 
@@ -60,14 +71,18 @@ func loadSettings() (settings, error) {
 		notificationCAFile:        "/usr/local/share/ca-certificates/notification-service-ca.crt",
 		notificationClientDNSName: envOrDefault("NOTIFICATION_CLIENT_DNS_NAME", "notification-service"),
 		gatewayInstanceURL:        strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
+		deliveryServiceURL:        envOrDefault("DELIVERY_SERVICE_URL", defaultDeliveryURL),
+		deliveryServiceCAFile:     envOrDefault("DELIVERY_SERVICE_CA_FILE", "/usr/local/share/ca-certificates/delivery-service-ca.crt"),
+		mobileAuthServiceURL:      envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
+		locationServiceURL:        envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
 		allowedOrigins:            make(map[string]struct{}),
 	}
 	for name, value := range map[string]string{
-		"DATABASE_URL":                cfg.databaseURL,
-		"REDIS_URL":                   cfg.redisURL,
-		"TLS_CERT_FILE":               cfg.certFile,
-		"TLS_KEY_FILE":                cfg.keyFile,
-		"GATEWAY_INSTANCE_URL":        cfg.gatewayInstanceURL,
+		"DATABASE_URL":         cfg.databaseURL,
+		"REDIS_URL":            cfg.redisURL,
+		"TLS_CERT_FILE":        cfg.certFile,
+		"TLS_KEY_FILE":         cfg.keyFile,
+		"GATEWAY_INSTANCE_URL": cfg.gatewayInstanceURL,
 	} {
 		if value == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
@@ -82,6 +97,28 @@ func loadSettings() (settings, error) {
 		(instanceURL.Path != "" && instanceURL.Path != "/") {
 		return settings{}, errors.New("GATEWAY_INSTANCE_URL must be an HTTPS origin without a path, query, or fragment")
 	}
+	deliveryURL, err := url.Parse(cfg.deliveryServiceURL)
+	if err != nil || deliveryURL.Scheme != "https" || deliveryURL.Host == "" ||
+		deliveryURL.User != nil || deliveryURL.RawQuery != "" || deliveryURL.Fragment != "" ||
+		(deliveryURL.Path != "" && deliveryURL.Path != "/" && deliveryURL.Path != "/delivery") {
+		return settings{}, errors.New("DELIVERY_SERVICE_URL must be an HTTPS origin or /delivery endpoint without a query or fragment")
+	}
+	deliveryURL.Path = "/delivery"
+	cfg.deliveryServiceURL = deliveryURL.String()
+	authURL, err := url.Parse(cfg.mobileAuthServiceURL)
+	if err != nil || (authURL.Scheme != "http" && authURL.Scheme != "https") || authURL.Host == "" ||
+		authURL.User != nil || authURL.RawQuery != "" || authURL.Fragment != "" ||
+		(authURL.Path != "" && authURL.Path != "/") {
+		return settings{}, errors.New("MOBILE_AUTH_SERVICE_URL must be an HTTP(S) origin without a path, query, or fragment")
+	}
+	cfg.mobileAuthServiceURL = strings.TrimRight(cfg.mobileAuthServiceURL, "/")
+	locationURL, err := url.Parse(cfg.locationServiceURL)
+	if err != nil || (locationURL.Scheme != "http" && locationURL.Scheme != "https") || locationURL.Host == "" ||
+		locationURL.User != nil || locationURL.RawQuery != "" || locationURL.Fragment != "" ||
+		(locationURL.Path != "" && locationURL.Path != "/") {
+		return settings{}, errors.New("LOCATION_SERVICE_URL must be an HTTP(S) origin without a path, query, or fragment")
+	}
+	cfg.locationServiceURL = strings.TrimRight(cfg.locationServiceURL, "/")
 	for _, origin := range strings.Split(os.Getenv("WEBSOCKET_ALLOWED_ORIGINS"), ",") {
 		if origin = strings.TrimSpace(origin); origin != "" {
 			cfg.allowedOrigins[origin] = struct{}{}
@@ -105,6 +142,210 @@ type identity struct {
 type sessionAuthenticator interface {
 	Authenticate(context.Context, string) (identity, error)
 	ValidateSession(context.Context, identity) error
+}
+
+type deliveryServiceCaller interface {
+	CreateDelivery(context.Context, string, json.RawMessage) (int, []byte, error)
+	ReportMilestone(context.Context, string, string, string) (int, []byte, error)
+}
+
+func newMobileAuthProxy(serviceURL string) (http.Handler, error) {
+	target, err := url.Parse(serviceURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse mobile auth service URL: %w", err)
+	}
+	if (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" ||
+		target.User != nil || target.RawQuery != "" || target.Fragment != "" ||
+		(target.Path != "" && target.Path != "/") {
+		return nil, errors.New("mobile auth service URL must be an HTTP(S) origin")
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 10 * time.Second
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	proxy.Transport = transport
+	proxy.FlushInterval = 100 * time.Millisecond
+	proxy.Director = func(request *http.Request) {
+		request.URL.Scheme = target.Scheme
+		request.URL.Host = target.Host
+		request.Host = target.Host
+		for _, header := range []string{
+			"X-User-Id", "X-User-Roles", "X-Forwarded-For", "X-Forwarded-Host",
+			"X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Prefix",
+			"X-Forwarded-Server", "X-Real-IP", "Forwarded",
+		} {
+			request.Header.Del(header)
+		}
+		if request.TLS != nil {
+			request.Header.Set("X-Forwarded-Proto", "https")
+		} else {
+			request.Header.Set("X-Forwarded-Proto", "http")
+		}
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		log.Printf("proxy mobile auth request to service: %v", err)
+		http.Error(w, "mobile authentication service unavailable", http.StatusServiceUnavailable)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > maxAuthRequestSize {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxAuthRequestSize)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		r.Body.Close()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		proxy.ServeHTTP(w, r.WithContext(ctx))
+	}), nil
+}
+
+func newLocationServiceProxy(serviceURL string) (http.Handler, error) {
+	target, err := url.Parse(serviceURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse location service URL: %w", err)
+	}
+	if (target.Scheme != "http" && target.Scheme != "https") || target.Host == "" ||
+		target.User != nil || target.RawQuery != "" || target.Fragment != "" ||
+		(target.Path != "" && target.Path != "/") {
+		return nil, errors.New("location service URL must be an HTTP(S) origin")
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 5 * time.Second
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	proxy.Transport = transport
+	proxy.Director = func(request *http.Request) {
+		request.URL.Scheme = target.Scheme
+		request.URL.Host = target.Host
+		request.URL.Path = "/location"
+		request.URL.RawPath = ""
+		request.URL.RawQuery = ""
+		request.Host = target.Host
+		for _, header := range []string{
+			"X-User-Id", "X-User-Roles", "X-Forwarded-For", "X-Forwarded-Host",
+			"X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Prefix",
+			"X-Forwarded-Server", "X-Real-IP", "Forwarded",
+		} {
+			request.Header.Del(header)
+		}
+		request.Header["X-Forwarded-For"] = nil
+	}
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		log.Printf("proxy partner location request to service: %v", err)
+		http.Error(w, "location service unavailable", http.StatusServiceUnavailable)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > maxLocationRequestSize {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxLocationRequestSize)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		r.Body.Close()
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		proxy.ServeHTTP(w, r.WithContext(ctx))
+	}), nil
+}
+
+type deliveryHTTPClient struct {
+	endpoint string
+	client   *http.Client
+}
+
+func newDeliveryHTTPClient(cfg settings) (*deliveryHTTPClient, error) {
+	certificate, err := tls.LoadX509KeyPair(cfg.certFile, cfg.keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("load gateway certificate for delivery service: %w", err)
+	}
+	caPEM, err := os.ReadFile(cfg.deliveryServiceCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read delivery service CA file: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("delivery service CA file contains no valid certificates")
+	}
+	return &deliveryHTTPClient{
+		endpoint: cfg.deliveryServiceURL,
+		client: &http.Client{
+			Timeout: 10 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: &tls.Config{
+				MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, RootCAs: roots,
+			}},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}, nil
+}
+
+func (c *deliveryHTTPClient) CreateDelivery(ctx context.Context, userID string, payload json.RawMessage) (int, []byte, error) {
+	return c.post(ctx, c.endpoint, userID, "customer", payload)
+}
+
+func (c *deliveryHTTPClient) ReportMilestone(
+	ctx context.Context,
+	partnerID, deliveryID, eventType string,
+) (int, []byte, error) {
+	payload, err := json.Marshal(struct {
+		EventType string `json:"eventType"`
+	}{EventType: eventType})
+	if err != nil {
+		return 0, nil, fmt.Errorf("serialize delivery milestone: %w", err)
+	}
+	endpoint := strings.TrimRight(c.endpoint, "/") + "/" + deliveryID + "/milestones"
+	return c.post(ctx, endpoint, partnerID, "delivery_partner", payload)
+}
+
+func (c *deliveryHTTPClient) post(
+	ctx context.Context,
+	endpoint, userID, role string,
+	payload []byte,
+) (int, []byte, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return 0, nil, fmt.Errorf("create delivery service request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-User-Id", userID)
+	request.Header.Set("X-User-Roles", role)
+	response, err := c.client.Do(request)
+	if err != nil {
+		return 0, nil, fmt.Errorf("call delivery service: %w", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, (1<<20)+1))
+	if err != nil {
+		return 0, nil, fmt.Errorf("read delivery service response: %w", err)
+	}
+	if len(body) > 1<<20 {
+		return 0, nil, errors.New("delivery service response exceeds 1 MiB")
+	}
+	return response.StatusCode, body, nil
 }
 
 type postgresAuthenticator struct {
@@ -312,6 +553,9 @@ type gateway struct {
 	origins                   map[string]struct{}
 	instanceURL               string
 	notificationClientDNSName string
+	deliveryService           deliveryServiceCaller
+	mobileAuthProxy           http.Handler
+	locationServiceProxy      http.Handler
 	mu                        sync.Mutex
 	writeMu                   sync.Mutex
 	connections               map[string]*websocket.Conn
@@ -355,6 +599,24 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 	mux.HandleFunc("GET /ws", g.serveWebSocket)
 	mux.HandleFunc("POST /offers", g.serveNotification)
 	mux.HandleFunc("POST /delivery", g.serveNotification)
+	authProxy := g.mobileAuthProxy
+	if authProxy == nil {
+		authProxy = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "mobile authentication service unavailable", http.StatusServiceUnavailable)
+		})
+	}
+	mux.Handle("POST /api/mobile/auth/start", authProxy)
+	mux.Handle("POST /api/mobile/auth/verify", authProxy)
+	mux.Handle("POST /api/mobile/auth/logout", authProxy)
+	mux.Handle("GET /api/profiles/me", authProxy)
+	mux.Handle("PUT /api/profiles/me", authProxy)
+	locationProxy := g.locationServiceProxy
+	if locationProxy == nil {
+		locationProxy = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "location service unavailable", http.StatusServiceUnavailable)
+		})
+	}
+	mux.Handle("POST /api/partners/me/location", locationProxy)
 	return mux
 }
 
@@ -552,17 +814,205 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	for {
-		if _, _, err := socket.ReadMessage(); err != nil {
+		messageType, message, err := socket.ReadMessage()
+		if err != nil {
 			if websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 				log.Printf("websocket connection %s closed unexpectedly: %v", record.ConnectionID, err)
 			}
 			break
+		}
+		if messageType == websocket.TextMessage {
+			if err := g.handleMobileMessage(r.Context(), socket, identity, message); err != nil {
+				log.Printf("handle websocket message for connection %s: %v", record.ConnectionID, err)
+				break
+			}
 		}
 	}
 	close(stopWriter)
 	_ = socket.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
 	_ = socket.Close()
 	<-writeDone
+}
+
+type mobileMessage struct {
+	Type    string          `json:"type"`
+	Request json.RawMessage `json:"request"`
+}
+
+type deliveryCreatedMessage struct {
+	Type       string `json:"type"`
+	DeliveryID string `json:"delivery_id"`
+	Status     string `json:"status"`
+}
+
+type deliveryMilestoneMessage struct {
+	Type       string `json:"type"`
+	DeliveryID string `json:"delivery_id"`
+}
+
+type deliveryMilestoneReportedMessage struct {
+	Type       string `json:"type"`
+	DeliveryID string `json:"delivery_id"`
+	EventType  string `json:"event_type"`
+	Status     string `json:"status"`
+}
+
+type mobileErrorMessage struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (g *gateway) handleMobileMessage(ctx context.Context, socket *websocket.Conn, current identity, payload []byte) error {
+	var message mobileMessage
+	if err := json.Unmarshal(payload, &message); err != nil {
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "invalid_message", Message: "message must be a JSON object",
+		})
+	}
+	if eventType, ok := deliveryMilestoneEventType(message.Type); ok {
+		return g.handleDeliveryMilestone(ctx, socket, current, payload, eventType)
+	}
+	if message.Type != "delivery.request" {
+		return nil
+	}
+	requestBody := bytes.TrimSpace(message.Request)
+	if len(requestBody) == 0 || !json.Valid(requestBody) || requestBody[0] != '{' {
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "invalid_delivery_request", Message: "request must be a JSON object",
+		})
+	}
+	if g.deliveryService == nil {
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "service_unavailable", Message: "delivery service is unavailable",
+		})
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	status, responseBody, err := g.deliveryService.CreateDelivery(requestCtx, current.UserID, requestBody)
+	if err != nil {
+		log.Printf("call delivery service for user %s: %v", current.UserID, err)
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "service_unavailable", Message: "delivery service is unavailable",
+		})
+	}
+	if status != http.StatusCreated {
+		if status < http.StatusBadRequest || status >= http.StatusInternalServerError {
+			log.Printf("delivery service returned unexpected status %d", status)
+			return g.writeMobileMessage(socket, mobileErrorMessage{
+				Type: "error", Code: "service_unavailable", Message: "delivery service is unavailable",
+			})
+		}
+		var serviceError struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(responseBody, &serviceError); err != nil || serviceError.Error == "" {
+			serviceError.Error = "delivery request was rejected"
+		}
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "delivery_request_rejected", Message: serviceError.Error,
+		})
+	}
+	var created struct {
+		DeliveryID string `json:"delivery_id"`
+		Status     string `json:"status"`
+	}
+	if err := json.Unmarshal(responseBody, &created); err != nil || created.DeliveryID == "" || created.Status == "" {
+		log.Printf("delivery service returned invalid successful response")
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "service_unavailable", Message: "delivery service returned an invalid response",
+		})
+	}
+	return g.writeMobileMessage(socket, deliveryCreatedMessage{
+		Type: "delivery.created", DeliveryID: created.DeliveryID, Status: created.Status,
+	})
+}
+
+func deliveryMilestoneEventType(messageType string) (string, bool) {
+	switch messageType {
+	case "delivery.pickedup", "delivery.picked_up":
+		return "ItemPickedUp", true
+	case "delivery.delivered":
+		return "ItemDelivered", true
+	default:
+		return "", false
+	}
+}
+
+func (g *gateway) handleDeliveryMilestone(
+	ctx context.Context,
+	socket *websocket.Conn,
+	current identity,
+	payload []byte,
+	eventType string,
+) error {
+	var message deliveryMilestoneMessage
+	if err := json.Unmarshal(payload, &message); err != nil {
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "invalid_message", Message: "message must be a JSON object",
+		})
+	}
+	deliveryID, err := uuid.Parse(strings.TrimSpace(message.DeliveryID))
+	if err != nil {
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "invalid_delivery_id", Message: "delivery_id must be a valid UUID",
+		})
+	}
+	if g.deliveryService == nil {
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "service_unavailable", Message: "delivery service is unavailable",
+		})
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	status, responseBody, err := g.deliveryService.ReportMilestone(
+		requestCtx, current.UserID, deliveryID.String(), eventType,
+	)
+	if err != nil {
+		log.Printf("report delivery milestone for partner %s: %v", current.UserID, err)
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "service_unavailable", Message: "delivery service is unavailable",
+		})
+	}
+	if status != http.StatusOK {
+		if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
+			var serviceError struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(responseBody, &serviceError); err != nil || serviceError.Error == "" {
+				serviceError.Error = "delivery milestone was rejected"
+			}
+			return g.writeMobileMessage(socket, mobileErrorMessage{
+				Type: "error", Code: "milestone_rejected", Message: serviceError.Error,
+			})
+		}
+		log.Printf("delivery service returned unexpected milestone status %d", status)
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "service_unavailable", Message: "delivery service is unavailable",
+		})
+	}
+	var result struct {
+		DeliveryID string `json:"delivery_id"`
+		EventType  string `json:"event_type"`
+		Status     string `json:"status"`
+	}
+	if err := json.Unmarshal(responseBody, &result); err != nil ||
+		result.DeliveryID != deliveryID.String() || result.EventType != eventType || result.Status == "" {
+		log.Printf("delivery service returned invalid milestone response")
+		return g.writeMobileMessage(socket, mobileErrorMessage{
+			Type: "error", Code: "service_unavailable", Message: "delivery service returned an invalid response",
+		})
+	}
+	return g.writeMobileMessage(socket, deliveryMilestoneReportedMessage{
+		Type: "delivery.milestone.updated", DeliveryID: result.DeliveryID,
+		EventType: result.EventType, Status: result.Status,
+	})
+}
+
+func (g *gateway) writeMobileMessage(socket *websocket.Conn, message any) error {
+	g.writeMu.Lock()
+	defer g.writeMu.Unlock()
+	return socket.WriteJSON(message)
 }
 
 func (g *gateway) addConnection(id string, socket *websocket.Conn) {
@@ -632,6 +1082,18 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	deliveryClient, err := newDeliveryHTTPClient(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	mobileAuthProxy, err := newMobileAuthProxy(cfg.mobileAuthServiceURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	locationServiceProxy, err := newLocationServiceProxy(cfg.locationServiceURL)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -663,6 +1125,9 @@ func main() {
 	registry := redisRegistry{client: redisClient, prefix: cfg.redisPrefix, instanceURL: strings.TrimRight(cfg.gatewayInstanceURL, "/")}
 	gateway := newGateway(postgresAuthenticator{db: db}, registry, cfg.allowedOrigins,
 		cfg.gatewayInstanceURL, cfg.notificationClientDNSName)
+	gateway.deliveryService = deliveryClient
+	gateway.mobileAuthProxy = mobileAuthProxy
+	gateway.locationServiceProxy = locationServiceProxy
 	server := &http.Server{
 		Addr: cfg.listenAddress, Handler: gateway.routes(db, redisClient),
 		ReadHeaderTimeout: 5 * time.Second, TLSConfig: tlsConfig,

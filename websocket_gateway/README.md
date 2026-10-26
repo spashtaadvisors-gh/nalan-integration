@@ -3,11 +3,30 @@
 The gateway maintains authenticated, persistent mobile WebSocket connections
 and indexes their live metadata in Redis.
 
+The gateway also exposes the mobile-auth and profile REST routes. It forwards
+those requests to the private Mobile Auth Service; mobile clients should use
+the gateway's public HTTPS origin for their API base URL.
+
 ## Endpoints
 
 - `GET /ws`: upgrades a connection authenticated with
   `Authorization: Bearer <mobile access token>`.
 - `GET /healthz`: checks PostgreSQL and Redis availability.
+- `POST /api/partners/me/location`: proxies a delivery partner location ping
+  to the private Location Service.
+
+The gateway proxies `POST /api/mobile/auth/start`,
+`POST /api/mobile/auth/verify`, `POST /api/mobile/auth/logout`,
+`GET /api/profiles/me`, and `PUT /api/profiles/me` to the Mobile Auth Service.
+Request bodies are limited to 16 KiB. Bearer authorization is forwarded for
+profile operations; client-supplied user, role, and forwarded-IP headers are
+removed. The gateway sets the observed connection IP for rate limiting. Keep
+the auth service private on the internal service network.
+
+The location endpoint accepts `{"latitude": <number>, "longitude": <number>}`
+and forwards the bearer token to the Location Service. Client-supplied identity
+and forwarded headers are removed. The Location Service validates that token
+and the user's `driver` profile before updating Redis.
 
 Tokens are SHA-256 hashed and looked up in `mobile_sessions`; the gateway
 rejects expired/revoked sessions and sessions whose trusted device has been
@@ -15,6 +34,43 @@ revoked. User and session identifiers always come from PostgreSQL, not from
 client-supplied data. A successful WebSocket sends a
 `connection.established` JSON message containing the gateway-generated
 `connection_id`.
+
+Authenticated mobile clients can create deliveries over the WebSocket by
+sending a `delivery.request` message containing the Delivery Service request:
+
+```json
+{
+  "type": "delivery.request",
+  "request": {
+    "pickup": { "...": "..." },
+    "dropoff": { "...": "..." }
+  }
+}
+```
+
+The gateway posts the request to the Delivery Service's `/delivery` endpoint
+over mutual TLS, setting `X-User-Id` from the authenticated mobile session
+(never from the message). A successful creation is returned to that socket as
+`{"type":"delivery.created","delivery_id":"...","status":"REQUESTED"}`;
+validation failures return an `error` message.
+
+Authenticated delivery partners can report pickup and delivery milestones on
+the same WebSocket:
+
+```json
+{"type":"delivery.pickedup","delivery_id":"<delivery UUID>"}
+{"type":"delivery.delivered","delivery_id":"<delivery UUID>"}
+```
+
+The pickup type may also be sent as `delivery.picked_up`.
+
+The gateway maps these messages to `ItemPickedUp` and `ItemDelivered` and posts
+them to `/delivery/{delivery_id}/milestones` over mutual TLS. It uses the
+authenticated WebSocket user's ID as `X-User-Id` and sends the
+`delivery_partner` role; the Delivery Service verifies that this user is the
+delivery's assigned partner. Successful reports return a
+`delivery.milestone.updated` message. Reports rejected by the Delivery
+Service return an `error` message.
 
 Redis stores each connection at
 `<REDIS_CONNECTION_PREFIX>:connection:<connection_id>`, with user and session
@@ -50,11 +106,22 @@ Optional environment variables:
 - `LISTEN_ADDR` (default `:8443`)
 - `REDIS_CONNECTION_PREFIX` (default `routerunner:ws`)
 - `NOTIFICATION_CLIENT_DNS_NAME` (default `notification-service`)
+- `DELIVERY_SERVICE_URL` (default `https://delivery-service:8443`; HTTPS origin
+  or its `/delivery` endpoint)
+- `DELIVERY_SERVICE_CA_FILE` (default
+  `/usr/local/share/ca-certificates/delivery-service-ca.crt`)
+- `MOBILE_AUTH_SERVICE_URL` (default `http://mobile-auth-service:8080`;
+  reachable only on the internal service network)
+- `LOCATION_SERVICE_URL` (default `http://location-service:8081`;
+  reachable only on the internal service network)
 - `WEBSOCKET_ALLOWED_ORIGINS` (comma-separated exact origins; requests without
   an `Origin` header are allowed for native clients)
 
 The notification service CA is bundled in the image and loaded directly from
 `/usr/local/share/ca-certificates/notification-service-ca.crt` at startup.
+The delivery service CA is also bundled and used to verify the Delivery
+Service's TLS certificate; the gateway certificate and key authenticate the
+gateway to that service.
 
 ## Run
 
@@ -63,5 +130,12 @@ go test ./...
 go run .
 ```
 
-The container build and launcher are available through
+For container deployment, start `mobile-auth-service` and `location-service`
+before starting the gateway so their internal DNS names resolve on
+`routerunner-net`. The mobile app
+should set the shared API client's `setBaseUrl()` to the gateway's public HTTPS
+origin; the generated auth/profile/location API methods already use the gateway
+paths.
+
+The container build and launchers are available through
 `Docker/websocket-gateway.Dockerfile` and `scripts/start-websocket-gateway.sh`.

@@ -135,6 +135,25 @@ export const SwitchMyRoleResponse = zod.object({
 })
 
 
+export const updateMyPartnerLocationBodyLatitudeMin = -90;
+export const updateMyPartnerLocationBodyLatitudeMax = 90;
+
+export const updateMyPartnerLocationBodyLongitudeMin = -180;
+export const updateMyPartnerLocationBodyLongitudeMax = 180;
+
+
+
+export const UpdateMyPartnerLocationBody = zod.object({
+  "latitude": zod.number().min(updateMyPartnerLocationBodyLatitudeMin).max(updateMyPartnerLocationBodyLatitudeMax),
+  "longitude": zod.number().min(updateMyPartnerLocationBodyLongitudeMin).max(updateMyPartnerLocationBodyLongitudeMax)
+})
+
+export const UpdateMyPartnerLocationResponse = zod.object({
+  "updated": zod.boolean(),
+  "timestamp": zod.coerce.date()
+})
+
+
 export const ListDeliveriesQueryParams = zod.object({
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']).optional()
 })
@@ -159,7 +178,6 @@ export const ListDeliveriesResponseItem = zod.object({
   "driverCurrentLat": zod.number().nullish(),
   "driverCurrentLng": zod.number().nullish()
 }))
-
 export const ListDeliveriesResponse = zod.array(ListDeliveriesResponseItem)
 
 
@@ -196,6 +214,8 @@ export const CreateDeliveryResponse = zod.object({
   "driverCurrentLat": zod.number().nullish(),
   "driverCurrentLng": zod.number().nullish()
 }))
+
+
 export const GetDeliveryParams = zod.object({
   "id": zod.coerce.number()
 })
@@ -220,6 +240,8 @@ export const GetDeliveryResponse = zod.object({
   "driverCurrentLat": zod.number().nullish(),
   "driverCurrentLng": zod.number().nullish()
 }))
+
+
 export const UpdateDeliveryParams = zod.object({
   "id": zod.coerce.number()
 })

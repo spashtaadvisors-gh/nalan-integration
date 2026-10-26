@@ -38,7 +38,7 @@ Important source-of-truth locations:
 - Mobile app configuration: `artifacts/routerunner-ios/app.json`
 - Mobile navigation/root providers: `artifacts/routerunner-ios/app/_layout.tsx`
 - Mobile authentication state: `artifacts/routerunner-ios/components/AuthContext.tsx`
-- API authentication: `artifacts/api-server/src/auth.ts`
+- Mobile authentication and registration: `mobile_auth_service/`
 - API business routes: `artifacts/api-server/src/routes/routes.ts`
 - Database schema: `lib/db/src/schema/models/`
 - API contract: `lib/api-spec/openapi.yaml`
@@ -88,7 +88,12 @@ iOS apps cannot read the device IMEI. RouteRunner therefore uses:
 5. After verification, the API issues a bearer session token. The raw token is returned to the app and stored in SecureStore; only its SHA-256 hash is stored server-side.
 6. Users without a profile are routed to mobile registration after OTP verification.
 
-Web cookie sessions remain supported. Cookie-authenticated web requests require the existing verified web factors; mobile requests use bearer sessions. The shared middleware in `auth.ts` resolves either path to `req.authUserId`.
+Mobile authentication and registration are implemented by the standalone Go
+service in `mobile_auth_service/`. The mobile client uses the public gateway
+origin via the shared client's `setBaseUrl()`; the gateway proxies the mobile
+auth and `/api/profiles/me` paths to the private Go service. Web cookie
+authentication remains the responsibility of the existing web API service.
+Both services use the same PostgreSQL schema.
 
 Relevant endpoints:
 
@@ -103,6 +108,8 @@ Security requirements:
 - Never return `debugCode` in production.
 - Development may return `debugCode` because real SMS delivery is not currently integrated.
 - Mobile bearer sessions expire after the configured mobile session TTL and can be revoked on logout.
+- Apply `mobile_auth_service/migrations/001_mobile_auth_challenges.sql` before deployment.
+- Production requires an HTTPS SMS provider, `SMS_PROVIDER_BEARER_TOKEN`, and a 32-character-or-longer `OTP_PEPPER`.
 - Do not request or expose credentials in chat.
 
 Database tables added for mobile identity/session support:

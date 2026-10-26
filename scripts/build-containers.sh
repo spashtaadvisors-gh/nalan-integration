@@ -4,6 +4,9 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(cd -- "${script_dir}/.." && pwd)"
 
+OUTPUT_DIR="${project_dir}/certs" INSTALL_SYSTEM_TRUST=0 \
+  bash "${script_dir}/generate-mtls-certs.sh"
+
 docker rm --force \
   kafka-broker \
   kafka-ui \
@@ -14,7 +17,7 @@ docker rm --force \
   location-service \
   notification-service \
   websocket-gateway \
-  partner-service >/dev/null 2>&1 || true
+  mobile-auth-service >/dev/null 2>&1 || true
 
 docker build \
   --tag redis:latest \
@@ -62,6 +65,6 @@ docker build \
   "${project_dir}/websocket_gateway"
 
 docker build \
-  --tag partner-service:latest \
-  --file "${project_dir}/Docker/partner-service.Dockerfile" \
-  "${project_dir}/partner_service"
+  --tag mobile-auth-service:latest \
+  --file "${project_dir}/Docker/mobile-auth-service.Dockerfile" \
+  "${project_dir}/mobile_auth_service"

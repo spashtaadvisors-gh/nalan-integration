@@ -285,7 +285,9 @@ routing layer is needed for multi-instance event fan-out.
 Recommended client messages:
 
 ```text
+client -> server: delivery.request { request: { pickup, dropoff } }
 client -> server: subscribe { delivery_id }
+server -> client: delivery.created { delivery_id, status }
 server -> client: delivery.snapshot { version, delivery, latest_partner_location }
 server -> client: delivery event { eventType, deliveryId, timestamp, ... }
 server -> client: partner location { partnerId, latitude, longitude, timestamp }
@@ -373,9 +375,11 @@ remain idempotent; the current DDL does not define a generic
 
 ### Creating and matching a delivery
 
-1. The mobile client submits a delivery request to the Delivery Service.
-2. The service validates coordinates, writes `REQUESTED` state and an outbox row
-   in one transaction, then returns the request ID.
+1. The mobile client sends a `delivery.request` message over its WebSocket.
+   The WebSocket Gateway forwards the request to the Delivery Service's
+   `/delivery` endpoint using the authenticated user's identity.
+2. The Delivery Service validates coordinates, writes `REQUESTED` state and an
+   outbox row in one transaction, then returns the request ID.
 3. The outbox publisher emits `DeliveryRequested` to `delivery-events`.
 4. Matching consumes the event, queries available locations within
    1,609.344 meters in Redis GEO, and publishes offer lifecycle events to
