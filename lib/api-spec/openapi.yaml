@@ -64,7 +64,7 @@ paths:
       tags: [partners]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PartnerLocationInput" } } } }
       responses:
-        "200": { description: Location accepted, content: { application/json: { schema: { $ref: "#/components/schemas/PartnerLocationResult" } } } }
+        "204": { description: Location cached successfully }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { description: Authenticated user is not a delivery partner }
@@ -137,12 +137,6 @@ components:
         longitude: { type: number, minimum: -180, maximum: 180 }
       required: [latitude, longitude]
       additionalProperties: false
-    PartnerLocationResult:
-      type: object
-      properties:
-        updated: { type: boolean }
-        timestamp: { type: string, format: date-time }
-      required: [updated, timestamp]
     DeliveryInput:
       type: object
       properties: { pickupAddress: { type: string }, pickupLat: { type: number }, pickupLng: { type: number }, dropoffAddress: { type: string }, dropoffLat: { type: number }, dropoffLng: { type: number }, description: { type: string }, price: { type: number }, weightKg: { type: [number, "null"] }, notes: { type: [string, "null"] } }

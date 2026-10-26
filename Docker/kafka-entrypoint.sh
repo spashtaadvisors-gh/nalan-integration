@@ -17,8 +17,6 @@ set -eu
 : "${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}"
 : "${KAFKA_PARTNER_SERVICE_USERNAME:?KAFKA_PARTNER_SERVICE_USERNAME is required}"
 : "${KAFKA_PARTNER_SERVICE_PASSWORD:?KAFKA_PARTNER_SERVICE_PASSWORD is required}"
-: "${KAFKA_LOCATION_SERVICE_USERNAME:?KAFKA_LOCATION_SERVICE_USERNAME is required}"
-: "${KAFKA_LOCATION_SERVICE_PASSWORD:?KAFKA_LOCATION_SERVICE_PASSWORD is required}"
 : "${KAFKA_NOTIFICATION_SERVICE_USERNAME:?KAFKA_NOTIFICATION_SERVICE_USERNAME is required}"
 : "${KAFKA_NOTIFICATION_SERVICE_PASSWORD:?KAFKA_NOTIFICATION_SERVICE_PASSWORD is required}"
 
@@ -61,7 +59,6 @@ if [ ! -f "${log_directory}/meta.properties" ]; then
     --add-scram "$delivery_service_scram" \
     --add-scram "$outbox_events_service_scram" \
     --add-scram "$matching_service_scram" \
-    --add-scram "SCRAM-SHA-512=[name=${KAFKA_LOCATION_SERVICE_USERNAME},password=${KAFKA_LOCATION_SERVICE_PASSWORD}]" \
     --add-scram "SCRAM-SHA-512=[name=${KAFKA_NOTIFICATION_SERVICE_USERNAME},password=${KAFKA_NOTIFICATION_SERVICE_PASSWORD}]" \
     --add-scram "$ui_scram" \
     --add-scram "$admin_scram" \

@@ -31,7 +31,6 @@ import type {
   MobileAuthVerifyInput,
   MobileAuthVerifyResult,
   PartnerLocationInput,
-  PartnerLocationResult,
   Profile,
   ProfileInput,
   RoleSwitchInput,
@@ -539,9 +538,9 @@ export const getUpdateMyPartnerLocationUrl = () => {
   return `/api/partners/me/location`
 }
 
-export const updateMyPartnerLocation = async (partnerLocationInput: PartnerLocationInput, options?: RequestInit): Promise<PartnerLocationResult> => {
+export const updateMyPartnerLocation = async (partnerLocationInput: PartnerLocationInput, options?: RequestInit): Promise<void> => {
 
-  return customFetch<PartnerLocationResult>(getUpdateMyPartnerLocationUrl(),
+  return customFetch<void>(getUpdateMyPartnerLocationUrl(),
   {
     ...options,
     method: 'POST',

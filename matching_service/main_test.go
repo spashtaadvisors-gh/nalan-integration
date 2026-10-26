@@ -48,6 +48,7 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	t.Setenv("TLS_CERT_FILE", "/unexpected/cert")
 	t.Setenv("TLS_KEY_FILE", "/unexpected/key")
 	t.Setenv("TLS_CLIENT_CA_FILE", "/unexpected/gateway-ca")
+	t.Setenv("REDIS_PARTNER_GEO_KEY", "")
 
 	value, err := loadSettings()
 	if err != nil {
@@ -61,6 +62,9 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	}
 	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
 		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
+	}
+	if value.locationKey != "routerunner:partners:locations" {
+		t.Errorf("location key = %q, want location service Redis GEO key", value.locationKey)
 	}
 }
 

@@ -12,8 +12,6 @@ export KAFKA_MATCHING_SERVICE_USERNAME=matching-service
 export KAFKA_MATCHING_SERVICE_PASSWORD='<<password>>'
 export KAFKA_PARTNER_SERVICE_USERNAME=partner-service
 export KAFKA_PARTNER_SERVICE_PASSWORD='<<password>>'
-export KAFKA_LOCATION_SERVICE_USERNAME=location-service
-export KAFKA_LOCATION_SERVICE_PASSWORD='<<password>>'
 export KAFKA_NOTIFICATION_SERVICE_USERNAME=notification-service
 export KAFKA_NOTIFICATION_SERVICE_PASSWORD='<<password>>'
 

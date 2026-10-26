@@ -95,8 +95,8 @@ private Location Service.
    ```
 
    The endpoint rejects users without a `driver` profile. Do not send a user or
-   partner ID; the server stamps the update time and uses the same ordered Redis
-   upsert as Kafka location events.
+   partner ID; the server stamps the update time and uses an ordered Redis
+   upsert to prevent stale coordinates from replacing a newer location.
 
 ## Returning user
 

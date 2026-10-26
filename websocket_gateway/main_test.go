@@ -310,8 +310,7 @@ func TestGatewayProxiesPartnerLocationWithoutTrustingIdentityHeaders(t *testing.
 		if body["latitude"] != 37.3 || body["longitude"] != -121.8 || body["partnerId"] != nil {
 			t.Errorf("location request body = %v", body)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"updated":true,"timestamp":"2026-10-01T20:00:00Z"}`))
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer locationService.Close()
 
@@ -332,11 +331,11 @@ func TestGatewayProxiesPartnerLocationWithoutTrustingIdentityHeaders(t *testing.
 
 	gateway.routes(nil, nil).ServeHTTP(response, request)
 
-	if response.Code != http.StatusOK {
+	if response.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body)
 	}
-	if !strings.Contains(response.Body.String(), `"updated":true`) {
-		t.Fatalf("response body = %s", response.Body)
+	if response.Body.Len() != 0 {
+		t.Fatalf("response body = %q, want empty", response.Body.String())
 	}
 }
 

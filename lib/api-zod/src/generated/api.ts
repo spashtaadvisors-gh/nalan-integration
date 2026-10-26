@@ -148,12 +148,6 @@ export const UpdateMyPartnerLocationBody = zod.object({
   "longitude": zod.number().min(updateMyPartnerLocationBodyLongitudeMin).max(updateMyPartnerLocationBodyLongitudeMax)
 })
 
-export const UpdateMyPartnerLocationResponse = zod.object({
-  "updated": zod.boolean(),
-  "timestamp": zod.coerce.date()
-})
-
-
 export const ListDeliveriesQueryParams = zod.object({
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']).optional()
 })
@@ -304,5 +298,4 @@ export const ClaimDeliveryResponse = zod.object({
   "driverCurrentLat": zod.number().nullish(),
   "driverCurrentLng": zod.number().nullish()
 }))
-
 

@@ -158,11 +158,6 @@ export interface PartnerLocationInput {
   longitude: number;
 }
 
-export interface PartnerLocationResult {
-  updated: boolean;
-  timestamp: string;
-}
-
 export interface DeliveryInput {
   pickupAddress: string;
   pickupLat: number;
