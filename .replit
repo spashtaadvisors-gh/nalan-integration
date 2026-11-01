@@ -1,4 +1,4 @@
-modules = ["nodejs-20", "bash", "python-3.12"]
+modules = ["nodejs-20", "bash", "python-3.12", "go-1.25"]
 
 [nix]
 channel = "stable-25_05"

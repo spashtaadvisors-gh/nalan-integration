@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 type api struct {
 	db                  *gorm.DB
 	disableInternalMTLS bool
+	serviceToken        string
 }
 
 type acceptOfferRequest struct {
@@ -62,9 +64,8 @@ func (service api) health(context *gin.Context) {
 
 func (service api) acceptOffer(context *gin.Context) {
 	request := context.Request
-	if !service.disableInternalMTLS &&
-		(request.TLS == nil || len(request.TLS.VerifiedChains) == 0) {
-		writeAPIError(context, http.StatusUnauthorized, "gateway client certificate is required")
+	if !service.authorized(request) {
+		writeAPIError(context, http.StatusUnauthorized, "gateway authentication is required")
 		return
 	}
 	request.Body = http.MaxBytesReader(context.Writer, request.Body, 1<<20)
@@ -107,6 +108,20 @@ func (service api) acceptOffer(context *gin.Context) {
 		"delivery_id": result.DeliveryID.String(),
 		"status":      "ASSIGNED",
 	})
+}
+
+func (service api) authorized(request *http.Request) bool {
+	if !service.disableInternalMTLS {
+		return request.TLS != nil && len(request.TLS.VerifiedChains) > 0
+	}
+	const prefix = "Bearer "
+	header := request.Header.Get("Authorization")
+	if service.serviceToken == "" || !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	provided := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	return len(provided) == len(service.serviceToken) &&
+		subtle.ConstantTimeCompare([]byte(provided), []byte(service.serviceToken)) == 1
 }
 
 func acceptOffer(ctx context.Context, database *gorm.DB, offerID, partnerID uuid.UUID) (acceptedOffer, error) {

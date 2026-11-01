@@ -9,6 +9,7 @@ kafka_ca_path=${KAFKA_CA_CERTIFICATE_PATH:-/home/settiy/kafka-broker_pubk.crt}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
 : "${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}"
+: "${MATCHING_SERVICE_TOKEN:?MATCHING_SERVICE_TOKEN is required}"
 
 if [[ ! -f "$kafka_ca_path" ]]; then
   printf 'ERROR: Kafka CA certificate not found: %s\n' "$kafka_ca_path" >&2
@@ -40,6 +41,7 @@ docker run --detach \
   --env "KAFKA_MATCHING_SERVICE_PASSWORD=${KAFKA_MATCHING_SERVICE_PASSWORD}" \
   --env "LISTEN_ADDR=:8081" \
   --env "INTERNAL_MTLS_ENABLED=false" \
+  --env "MATCHING_SERVICE_TOKEN=${MATCHING_SERVICE_TOKEN}" \
   --env "REDIS_PARTNER_GEO_KEY=${REDIS_PARTNER_GEO_KEY:-routerunner:partners:locations}" \
   --env "REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY=${REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY:-partner-location-updated-at}" \
   --env "REDIS_AVAILABLE_PARTNERS_KEY=${REDIS_AVAILABLE_PARTNERS_KEY:-available-partners}" \

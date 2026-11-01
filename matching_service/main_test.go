@@ -148,10 +148,23 @@ func TestOfferAcceptanceRequiresGatewayCertificate(t *testing.T) {
 	}
 
 	dockerRequest := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+	dockerRequest.Header.Set("Authorization", "Bearer local-test-token")
 	dockerResponse := httptest.NewRecorder()
-	newRouter(api{disableInternalMTLS: true}).ServeHTTP(dockerResponse, dockerRequest)
+	newRouter(api{disableInternalMTLS: true, serviceToken: "local-test-token"}).ServeHTTP(dockerResponse, dockerRequest)
 	if dockerResponse.Code != http.StatusBadRequest {
 		t.Fatalf("Docker HTTP status = %d, want request to pass transport auth and fail body validation", dockerResponse.Code)
+	}
+}
+
+func TestOfferAcceptanceRequiresDockerBearerToken(t *testing.T) {
+	for _, authorization := range []string{"", "Bearer wrong-token"} {
+		request := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+		request.Header.Set("Authorization", authorization)
+		response := httptest.NewRecorder()
+		newRouter(api{disableInternalMTLS: true, serviceToken: "local-test-token"}).ServeHTTP(response, request)
+		if response.Code != http.StatusUnauthorized {
+			t.Errorf("authorization %q status = %d, want %d", authorization, response.Code, http.StatusUnauthorized)
+		}
 	}
 }
 

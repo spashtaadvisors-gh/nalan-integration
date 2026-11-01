@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -38,7 +39,8 @@ type settings struct {
 	availabilityKey       string
 	locationMaxAge        time.Duration
 	offerTTL              time.Duration
-	internalMTLSEnabled    bool
+	internalMTLSEnabled   bool
+	matchingServiceToken  string
 }
 
 func loadSettings() (settings, error) {
@@ -63,6 +65,7 @@ func loadSettings() (settings, error) {
 		locationMaxAge:        2 * time.Minute,
 		offerTTL:              60 * time.Second,
 		internalMTLSEnabled:   internalMTLSEnabled,
+		matchingServiceToken:  strings.TrimSpace(os.Getenv("MATCHING_SERVICE_TOKEN")),
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL":                    value.databaseURL,
@@ -87,6 +90,9 @@ func loadSettings() (settings, error) {
 			return settings{}, errors.New("OFFER_TTL must be a positive duration")
 		}
 		value.offerTTL = duration
+	}
+	if !value.internalMTLSEnabled && value.matchingServiceToken == "" {
+		return settings{}, errors.New("MATCHING_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
 	}
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
 		return settings{}, fmt.Errorf("parse REDIS_URL: %w", err)
@@ -210,8 +216,12 @@ func run(ctx context.Context) error {
 	}
 	service := matchingService{db: database, redis: redisClient, config: value}
 	server := &http.Server{
-		Addr:              value.listenAddress,
-		Handler:           newRouter(api{db: database, disableInternalMTLS: !value.internalMTLSEnabled}),
+		Addr: value.listenAddress,
+		Handler: newRouter(api{
+			db:                  database,
+			disableInternalMTLS: !value.internalMTLSEnabled,
+			serviceToken:        value.matchingServiceToken,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
