@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +34,8 @@ import (
 const (
 	defaultListenAddress   = ":8443"
 	defaultRedisPrefix     = "routerunner:ws"
-	defaultDeliveryURL     = "https://delivery-service:8443"
+	defaultDeliveryMTLSURL = "https://delivery-service:8443"
+	defaultDeliveryHTTPURL = "http://delivery-service:8080"
 	defaultMobileAuthURL   = "http://mobile-auth-service:8080"
 	defaultLocationURL     = "http://location-service:8081"
 	connectionTTL          = 90 * time.Second
@@ -52,6 +55,9 @@ type settings struct {
 	keyFile                   string
 	notificationCAFile        string
 	notificationClientDNSName string
+	internalMTLSEnabled       bool
+	notificationServiceToken  string
+	deliveryServiceToken      string
 	gatewayInstanceURL        string
 	deliveryServiceURL        string
 	deliveryServiceCAFile     string
@@ -61,6 +67,14 @@ type settings struct {
 }
 
 func loadSettings() (settings, error) {
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	if err != nil {
+		return settings{}, err
+	}
+	defaultDeliveryURL := defaultDeliveryMTLSURL
+	if !internalMTLSEnabled {
+		defaultDeliveryURL = defaultDeliveryHTTPURL
+	}
 	cfg := settings{
 		listenAddress:             envOrDefault("LISTEN_ADDR", defaultListenAddress),
 		databaseURL:               strings.TrimSpace(os.Getenv("DATABASE_URL")),
@@ -68,11 +82,14 @@ func loadSettings() (settings, error) {
 		redisPrefix:               envOrDefault("REDIS_CONNECTION_PREFIX", defaultRedisPrefix),
 		certFile:                  strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
 		keyFile:                   strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
-		notificationCAFile:        "/usr/local/share/ca-certificates/notification-service-ca.crt",
+		notificationCAFile:        envOrDefault("NOTIFICATION_SERVICE_CA_FILE", "/run/secrets/notification-service-ca.crt"),
 		notificationClientDNSName: envOrDefault("NOTIFICATION_CLIENT_DNS_NAME", "notification-service"),
+		internalMTLSEnabled:       internalMTLSEnabled,
+		notificationServiceToken:  strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
+		deliveryServiceToken:      strings.TrimSpace(os.Getenv("GATEWAY_DELIVERY_TOKEN")),
 		gatewayInstanceURL:        strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
 		deliveryServiceURL:        envOrDefault("DELIVERY_SERVICE_URL", defaultDeliveryURL),
-		deliveryServiceCAFile:     envOrDefault("DELIVERY_SERVICE_CA_FILE", "/usr/local/share/ca-certificates/delivery-service-ca.crt"),
+		deliveryServiceCAFile:     envOrDefault("DELIVERY_SERVICE_CA_FILE", "/run/secrets/delivery-service-ca.crt"),
 		mobileAuthServiceURL:      envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
 		locationServiceURL:        envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
 		allowedOrigins:            make(map[string]struct{}),
@@ -91,6 +108,14 @@ func loadSettings() (settings, error) {
 	if (cfg.certFile == "") != (cfg.keyFile == "") {
 		return settings{}, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")
 	}
+	if !cfg.internalMTLSEnabled {
+		if cfg.notificationServiceToken == "" {
+			return settings{}, errors.New("NOTIFICATION_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+		}
+		if cfg.deliveryServiceToken == "" {
+			return settings{}, errors.New("GATEWAY_DELIVERY_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+		}
+	}
 	instanceURL, err := url.Parse(cfg.gatewayInstanceURL)
 	if err != nil || instanceURL.Scheme != "https" || instanceURL.Host == "" ||
 		instanceURL.User != nil || instanceURL.RawQuery != "" || instanceURL.Fragment != "" ||
@@ -98,10 +123,14 @@ func loadSettings() (settings, error) {
 		return settings{}, errors.New("GATEWAY_INSTANCE_URL must be an HTTPS origin without a path, query, or fragment")
 	}
 	deliveryURL, err := url.Parse(cfg.deliveryServiceURL)
-	if err != nil || deliveryURL.Scheme != "https" || deliveryURL.Host == "" ||
+	expectedDeliveryScheme := "https"
+	if !cfg.internalMTLSEnabled {
+		expectedDeliveryScheme = "http"
+	}
+	if err != nil || deliveryURL.Scheme != expectedDeliveryScheme || deliveryURL.Host == "" ||
 		deliveryURL.User != nil || deliveryURL.RawQuery != "" || deliveryURL.Fragment != "" ||
 		(deliveryURL.Path != "" && deliveryURL.Path != "/" && deliveryURL.Path != "/delivery") {
-		return settings{}, errors.New("DELIVERY_SERVICE_URL must be an HTTPS origin or /delivery endpoint without a query or fragment")
+		return settings{}, fmt.Errorf("DELIVERY_SERVICE_URL must be an %s origin or /delivery endpoint without a query or fragment", strings.ToUpper(expectedDeliveryScheme))
 	}
 	deliveryURL.Path = "/delivery"
 	cfg.deliveryServiceURL = deliveryURL.String()
@@ -125,6 +154,18 @@ func loadSettings() (settings, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return value, nil
 }
 
 func envOrDefault(name, fallback string) string {
@@ -272,30 +313,38 @@ func newLocationServiceProxy(serviceURL string) (http.Handler, error) {
 }
 
 type deliveryHTTPClient struct {
-	endpoint string
-	client   *http.Client
+	endpoint     string
+	client       *http.Client
+	serviceToken string
 }
 
 func newDeliveryHTTPClient(cfg settings) (*deliveryHTTPClient, error) {
-	certificate, err := tls.LoadX509KeyPair(cfg.certFile, cfg.keyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load gateway certificate for delivery service: %w", err)
-	}
-	caPEM, err := os.ReadFile(cfg.deliveryServiceCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read delivery service CA file: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("delivery service CA file contains no valid certificates")
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if cfg.internalMTLSEnabled {
+		certificate, err := tls.LoadX509KeyPair(cfg.certFile, cfg.keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load gateway certificate for delivery service: %w", err)
+		}
+		caPEM, err := os.ReadFile(cfg.deliveryServiceCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read delivery service CA file: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(caPEM) {
+			return nil, errors.New("delivery service CA file contains no valid certificates")
+		}
+		transport.TLSClientConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, RootCAs: roots,
+		}
+	} else if strings.TrimSpace(cfg.deliveryServiceToken) == "" {
+		return nil, errors.New("GATEWAY_DELIVERY_TOKEN is required when internal mTLS is disabled")
 	}
 	return &deliveryHTTPClient{
-		endpoint: cfg.deliveryServiceURL,
+		endpoint:     cfg.deliveryServiceURL,
+		serviceToken: cfg.deliveryServiceToken,
 		client: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, RootCAs: roots,
-			}},
+			Timeout:   10 * time.Second,
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -333,6 +382,9 @@ func (c *deliveryHTTPClient) post(
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-User-Id", userID)
 	request.Header.Set("X-User-Roles", role)
+	if c.serviceToken != "" {
+		request.Header.Set("Authorization", "Bearer "+c.serviceToken)
+	}
 	response, err := c.client.Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("call delivery service: %w", err)
@@ -553,6 +605,8 @@ type gateway struct {
 	origins                   map[string]struct{}
 	instanceURL               string
 	notificationClientDNSName string
+	requireNotificationMTLS   bool
+	notificationServiceToken  string
 	deliveryService           deliveryServiceCaller
 	mobileAuthProxy           http.Handler
 	locationServiceProxy      http.Handler
@@ -627,15 +681,20 @@ type notificationRequest struct {
 }
 
 func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
-		http.Error(w, "verified notification service certificate required", http.StatusUnauthorized)
-		return
-	}
-	if g.notificationClientDNSName != "" {
-		if err := r.TLS.PeerCertificates[0].VerifyHostname(g.notificationClientDNSName); err != nil {
-			http.Error(w, "notification service certificate identity is invalid", http.StatusUnauthorized)
+	if g.requireNotificationMTLS {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			http.Error(w, "verified notification service certificate required", http.StatusUnauthorized)
 			return
 		}
+		if g.notificationClientDNSName != "" {
+			if err := r.TLS.PeerCertificates[0].VerifyHostname(g.notificationClientDNSName); err != nil {
+				http.Error(w, "notification service certificate identity is invalid", http.StatusUnauthorized)
+				return
+			}
+		}
+	} else if !hasBearerToken(r.Header.Get("Authorization"), g.notificationServiceToken) {
+		http.Error(w, "notification service authentication required", http.StatusUnauthorized)
+		return
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -698,6 +757,16 @@ func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func hasBearerToken(header, expected string) bool {
+	const prefix = "Bearer "
+	if expected == "" || !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	provided := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	return len(provided) == len(expected) &&
+		subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
 }
 
 func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
@@ -1055,6 +1124,13 @@ func notificationTLSConfig(cfg settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load gateway TLS certificate and key: %w", err)
 	}
+	if !cfg.internalMTLSEnabled {
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{certificate},
+			ClientAuth:   tls.NoClientCert,
+		}, nil
+	}
 	caPEM, err := os.ReadFile(cfg.notificationCAFile)
 	if err != nil {
 		return nil, fmt.Errorf("read notification service CA file: %w", err)
@@ -1125,6 +1201,8 @@ func main() {
 	registry := redisRegistry{client: redisClient, prefix: cfg.redisPrefix, instanceURL: strings.TrimRight(cfg.gatewayInstanceURL, "/")}
 	gateway := newGateway(postgresAuthenticator{db: db}, registry, cfg.allowedOrigins,
 		cfg.gatewayInstanceURL, cfg.notificationClientDNSName)
+	gateway.requireNotificationMTLS = cfg.internalMTLSEnabled
+	gateway.notificationServiceToken = cfg.notificationServiceToken
 	gateway.deliveryService = deliveryClient
 	gateway.mobileAuthProxy = mobileAuthProxy
 	gateway.locationServiceProxy = locationServiceProxy

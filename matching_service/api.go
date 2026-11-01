@@ -18,7 +18,8 @@ import (
 )
 
 type api struct {
-	db *gorm.DB
+	db                  *gorm.DB
+	disableInternalMTLS bool
 }
 
 type acceptOfferRequest struct {
@@ -61,7 +62,8 @@ func (service api) health(context *gin.Context) {
 
 func (service api) acceptOffer(context *gin.Context) {
 	request := context.Request
-	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
+	if !service.disableInternalMTLS &&
+		(request.TLS == nil || len(request.TLS.VerifiedChains) == 0) {
 		writeAPIError(context, http.StatusUnauthorized, "gateway client certificate is required")
 		return
 	}

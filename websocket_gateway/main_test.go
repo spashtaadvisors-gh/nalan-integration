@@ -163,6 +163,9 @@ func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 		if r.Header.Get("X-User-Id") != "verified-user" || r.Header.Get("X-User-Roles") != "customer" {
 			t.Errorf("identity headers = %q/%q", r.Header.Get("X-User-Id"), r.Header.Get("X-User-Roles"))
 		}
+		if got := r.Header.Get("Authorization"); got != "Bearer delivery-test-token" {
+			t.Errorf("Authorization = %q, want gateway service token", got)
+		}
 		var input map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 			t.Errorf("decode request: %v", err)
@@ -174,7 +177,9 @@ func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 		_, _ = w.Write([]byte(`{"delivery_id":"delivery-id","status":"REQUESTED"}`))
 	}))
 	defer server.Close()
-	client := deliveryHTTPClient{endpoint: server.URL + "/delivery", client: server.Client()}
+	client := deliveryHTTPClient{
+		endpoint: server.URL + "/delivery", client: server.Client(), serviceToken: "delivery-test-token",
+	}
 	status, body, err := client.CreateDelivery(context.Background(), "verified-user",
 		json.RawMessage(` { "pickup": {}, "dropoff": {} } `))
 	if err != nil {
@@ -182,6 +187,18 @@ func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 	}
 	if status != http.StatusCreated || !json.Valid(body) {
 		t.Fatalf("CreateDelivery response = %d %s", status, body)
+	}
+}
+
+func TestNotificationServiceBearerTokenAuthorization(t *testing.T) {
+	if !hasBearerToken("Bearer notification-test-token", "notification-test-token") {
+		t.Fatal("valid notification service token was rejected")
+	}
+	if hasBearerToken("Bearer wrong-token", "notification-test-token") {
+		t.Fatal("incorrect notification service token was accepted")
+	}
+	if hasBearerToken("Bearer notification-test-token", "") {
+		t.Fatal("request was authorized when the expected token was empty")
 	}
 }
 

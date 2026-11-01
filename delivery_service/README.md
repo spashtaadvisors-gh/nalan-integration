@@ -1,18 +1,22 @@
 # Delivery service
 
-The delivery service is a Gin-based Go HTTPS API. `POST /delivery` accepts
-requests only over mutual TLS from the websocket gateway. The gateway's
-certificate must be signed by the configured client CA and identify the
-configured gateway DNS name. The service validates the requesting user and
-role headers, then inserts the delivery and its `DeliveryRequested` outbox
-event in one PostgreSQL transaction. The event payload includes `eventType` so
-consumers of `delivery-events` can route it.
+The delivery service is a Gin-based Go API. In the default deployment mode,
+`POST /delivery` accepts requests only over mutual TLS from the websocket
+gateway. The gateway certificate must be signed by the configured client CA and
+identify the configured gateway DNS name.
+
+The local Docker launcher disables internal mTLS and serves HTTP only on the
+private Docker network. It requires `GATEWAY_DELIVERY_TOKEN` as a bearer token
+so the gateway remains authenticated. The service validates the requesting
+user and role headers, then inserts the delivery and its `DeliveryRequested`
+outbox event in one PostgreSQL transaction. The event payload includes
+`eventType` so consumers of `delivery-events` can route it.
 
 Only callers with the `customer` role may create a delivery. `X-User-Id` must
 be a UUID present in `users.user_id`. Partner milestone reports require the
 `delivery_partner` role and must come from the partner assigned to that
-delivery. The success response is returned directly to the gateway on the
-same HTTPS request after the transaction commits.
+delivery. The success response is returned directly to the gateway after the
+transaction commits.
 
 ## Configuration
 
@@ -27,17 +31,19 @@ Optional settings:
 ```text
 LISTEN_ADDR=:8443
 GATEWAY_CLIENT_DNS_NAME=websocket-gateway
+INTERNAL_MTLS_ENABLED=true
 ```
 
-At startup, the service loads its server certificate from
+Set `INTERNAL_MTLS_ENABLED=false` only for the local Docker HTTP mode. In that
+mode, `GATEWAY_DELIVERY_TOKEN` is required and the launcher listens on port
+`8080` without publishing the service port to the host.
+
+When internal mTLS is enabled, the service loads its server certificate from
 `/run/secrets/tls-cert`, its private key from `/run/secrets/tls-key`, and the
 gateway client CA certificate from `/run/secrets/gateway-cert`. These files
 must be mounted into the container; they are not packaged in the image. The
-`scripts/start-delivery-service.sh` launcher mounts the locally generated
-certificates there and accepts host paths through
-`DELIVERY_TLS_CERTIFICATE_PATH`, `DELIVERY_TLS_PRIVATE_KEY_PATH`, and
-`GATEWAY_CLIENT_CA_PATH`. The gateway client certificate's DNS subject
-alternative name must match `GATEWAY_CLIENT_DNS_NAME`.
+local Docker launcher does not mount or use these internal service
+certificates.
 
 ## Request
 
@@ -56,7 +62,8 @@ response; database failures receive `500`.
 ## Partner delivery milestones
 
 `POST /delivery/{delivery_id}/milestones` accepts authenticated reports from
-the assigned partner over gateway mutual TLS:
+the assigned partner. The gateway is authenticated with mTLS by default or
+with the configured bearer token in local Docker mode:
 
 ```http
 POST /delivery/<delivery UUID>/milestones
@@ -91,10 +98,12 @@ docker build \
   delivery_service
 ```
 
-The container listens on port `8443`. Generate the local self-signed
-certificates with `scripts/generate-mtls-certs.sh` before using the launcher.
+The default TLS listener uses port `8443`. The local Docker launcher uses
+private HTTP on port `8080`; only the gateway should call it on the Docker
+network. Generate the gateway's separate public HTTPS certificate with
+`bash scripts/generate-gateway-tls-cert.sh`.
 The database tables are managed externally; the service uses GORM entities
 but does not automatically create or alter the schema.
 
-The launcher runs the service as the host user so it can read the mounted
-private key.
+The local launcher runs the service as the host user and does not publish its
+HTTP port.

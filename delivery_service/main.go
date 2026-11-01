@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql/driver"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,9 +33,15 @@ type settings struct {
 	serverKeyFile         string
 	gatewayCAFile         string
 	gatewayDNSName        string
+	internalMTLSEnabled   bool
+	gatewayToken          string
 }
 
 func loadSettings() (settings, error) {
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	if err != nil {
+		return settings{}, err
+	}
 	value := settings{
 		databaseURL:           os.Getenv("DATABASE_URL"),
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
@@ -41,6 +49,8 @@ func loadSettings() (settings, error) {
 		serverKeyFile:         "/run/secrets/tls-key",
 		gatewayCAFile:         "/run/secrets/gateway-cert",
 		gatewayDNSName:        envOrDefault("GATEWAY_CLIENT_DNS_NAME", "websocket-gateway"),
+		internalMTLSEnabled:   internalMTLSEnabled,
+		gatewayToken:          strings.TrimSpace(os.Getenv("GATEWAY_DELIVERY_TOKEN")),
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL": value.databaseURL,
@@ -48,6 +58,21 @@ func loadSettings() (settings, error) {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
 		}
+	}
+	if !value.internalMTLSEnabled && value.gatewayToken == "" {
+		return settings{}, errors.New("GATEWAY_DELIVERY_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+	}
+	return value, nil
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
 	}
 	return value, nil
 }
@@ -214,7 +239,9 @@ type deliveryEvent struct {
 }
 
 type api struct {
-	db *gorm.DB
+	db                  *gorm.DB
+	disableInternalMTLS bool
+	gatewayToken        string
 }
 
 func newRouter(service api) *gin.Engine {
@@ -246,8 +273,8 @@ func (service api) health(context *gin.Context) {
 
 func (service api) createDelivery(context *gin.Context) {
 	request := context.Request
-	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
-		writeError(context, http.StatusUnauthorized, "gateway client certificate is required")
+	if !service.authorizeGateway(request) {
+		writeError(context, http.StatusUnauthorized, "gateway authentication is required")
 		return
 	}
 
@@ -356,8 +383,8 @@ func (deliveryEventAudit) TableName() string { return "delivery_event_audit" }
 
 func (service api) reportMilestone(context *gin.Context) {
 	request := context.Request
-	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
-		writeError(context, http.StatusUnauthorized, "gateway client certificate is required")
+	if !service.authorizeGateway(request) {
+		writeError(context, http.StatusUnauthorized, "gateway authentication is required")
 		return
 	}
 	partnerID, err := uuid.Parse(strings.TrimSpace(request.Header.Get("X-User-Id")))
@@ -410,6 +437,20 @@ func (service api) reportMilestone(context *gin.Context) {
 		"event_type":  input.EventType,
 		"status":      result.Status,
 	})
+}
+
+func (service api) authorizeGateway(request *http.Request) bool {
+	if !service.disableInternalMTLS {
+		return request.TLS != nil && len(request.TLS.VerifiedChains) > 0
+	}
+	const prefix = "Bearer "
+	header := request.Header.Get("Authorization")
+	if service.gatewayToken == "" || !strings.HasPrefix(header, prefix) {
+		return false
+	}
+	provided := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	return len(provided) == len(service.gatewayToken) &&
+		subtle.ConstantTimeCompare([]byte(provided), []byte(service.gatewayToken)) == 1
 }
 
 type milestoneResult struct {
@@ -654,13 +695,18 @@ func run(ctx context.Context) error {
 	}
 	defer sqlDatabase.Close()
 
-	tlsConfig, err := newServerTLSConfig(value)
-	if err != nil {
-		return err
+	var tlsConfig *tls.Config
+	if value.internalMTLSEnabled {
+		tlsConfig, err = newServerTLSConfig(value)
+		if err != nil {
+			return err
+		}
 	}
 	server := &http.Server{
 		Addr:              value.listenAddress,
-		Handler:           newRouter(api{db: database}),
+		Handler: newRouter(api{
+			db: database, disableInternalMTLS: !value.internalMTLSEnabled, gatewayToken: value.gatewayToken,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -675,9 +721,16 @@ func run(ctx context.Context) error {
 			log.Printf("HTTP server shutdown failed: %v", err)
 		}
 	}()
-	log.Printf("delivery API listening with gateway mTLS on %s", value.listenAddress)
-	if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serve delivery API: %w", err)
+	var serveErr error
+	if value.internalMTLSEnabled {
+		log.Printf("delivery API listening with gateway mTLS on %s", value.listenAddress)
+		serveErr = server.ListenAndServeTLS("", "")
+	} else {
+		log.Printf("delivery API listening over private Docker HTTP on %s", value.listenAddress)
+		serveErr = server.ListenAndServe()
+	}
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		return fmt.Errorf("serve delivery API: %w", serveErr)
 	}
 	return nil
 }

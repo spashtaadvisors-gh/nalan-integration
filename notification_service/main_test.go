@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,6 +19,7 @@ import (
 func TestLoadSettingsUsesMountedSecretPaths(t *testing.T) {
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_USERNAME", "notification-service")
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD", "test-password")
+	t.Setenv("INTERNAL_MTLS_ENABLED", "true")
 	t.Setenv("KAFKA_SSL_CA_FILE", "/unexpected/kafka-ca")
 	t.Setenv("NOTIFICATION_TLS_CERT_FILE", "/unexpected/cert")
 	t.Setenv("NOTIFICATION_TLS_KEY_FILE", "/unexpected/key")
@@ -33,8 +38,47 @@ func TestLoadSettingsUsesMountedSecretPaths(t *testing.T) {
 	if value.clientKeyFile != "/run/secrets/tls-key" {
 		t.Errorf("client key file = %q, want /run/secrets/tls-key", value.clientKeyFile)
 	}
-	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
-		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
+	if value.gatewayCAFile != "/unexpected/gateway-ca" {
+		t.Errorf("gateway CA file = %q, want configured path", value.gatewayCAFile)
+	}
+}
+
+func TestDockerGatewayClientUsesHTTPSWithoutClientCertificate(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) != 0 {
+			t.Errorf("peer certificates = %d, want none in Docker non-mTLS mode", len(r.TLS.PeerCertificates))
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer notification-test-token" {
+			t.Errorf("Authorization = %q, want notification token", got)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	caPath := filepath.Join(t.TempDir(), "gateway-ca.pem")
+	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, certificatePEM, 0o600); err != nil {
+		t.Fatalf("write test CA certificate: %v", err)
+	}
+	client, err := newGatewayHTTPClient(settings{
+		internalMTLSEnabled: false,
+		gatewayToken:       "notification-test-token",
+		gatewayCAFile:      caPath,
+		gatewayServerName:  "localhost",
+	})
+	if err != nil {
+		t.Fatalf("create Docker-mode gateway client: %v", err)
+	}
+	defer client.CloseIdleConnections()
+
+	notifier := httpGatewayNotifier{client: client, serviceToken: "notification-test-token"}
+	err = notifier.Notify(context.Background(), gatewayConnection{
+		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		UserID:       "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		GatewayURL:   server.URL,
+	}, "/delivery", json.RawMessage(`{"eventType":"ItemDelivered"}`))
+	if err != nil {
+		t.Fatalf("send Docker-mode gateway notification: %v", err)
 	}
 }
 
@@ -288,6 +332,9 @@ func TestHTTPGatewayNotifierPostsConnectionAndUser(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/delivery" {
 			t.Errorf("request = %s %s, want POST /delivery", r.Method, r.URL.Path)
 		}
+		if got := r.Header.Get("Authorization"); got != "Bearer notification-test-token" {
+			t.Errorf("Authorization = %q, want notification service token", got)
+		}
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Errorf("decode notification: %v", err)
 		}
@@ -295,7 +342,7 @@ func TestHTTPGatewayNotifierPostsConnectionAndUser(t *testing.T) {
 	}))
 	defer server.Close()
 
-	notifier := httpGatewayNotifier{client: server.Client()}
+	notifier := httpGatewayNotifier{client: server.Client(), serviceToken: "notification-test-token"}
 	message := json.RawMessage(`{"eventType":"ItemDelivered"}`)
 	err := notifier.Notify(context.Background(), gatewayConnection{
 		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",

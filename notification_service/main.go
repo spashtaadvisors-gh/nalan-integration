@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,9 +42,15 @@ type settings struct {
 	clientKeyFile     string
 	gatewayCAFile     string
 	gatewayServerName string
+	internalMTLSEnabled bool
+	gatewayToken       string
 }
 
 func loadSettings() (settings, error) {
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	if err != nil {
+		return settings{}, err
+	}
 	value := settings{
 		redisURL:          envOrDefault("REDIS_URL", "redis://redis:6379/0"),
 		redisPrefix:       envOrDefault("REDIS_CONNECTION_PREFIX", "routerunner:ws"),
@@ -54,8 +61,10 @@ func loadSettings() (settings, error) {
 		consumerGroup:     envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
 		clientCertFile:    "/run/secrets/tls-cert",
 		clientKeyFile:     "/run/secrets/tls-key",
-		gatewayCAFile:     "/run/secrets/gateway-cert",
+		gatewayCAFile:     envOrDefault("GATEWAY_TLS_CA_FILE", "/run/secrets/gateway-cert"),
 		gatewayServerName: envOrDefault("GATEWAY_TLS_SERVER_NAME", "websocket-gateway"),
+		internalMTLSEnabled: internalMTLSEnabled,
+		gatewayToken:       strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
 	}
 	for name, configured := range map[string]string{
 		"KAFKA_NOTIFICATION_SERVICE_USERNAME": value.kafkaUsername,
@@ -64,6 +73,9 @@ func loadSettings() (settings, error) {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
 		}
+	}
+	if !value.internalMTLSEnabled && value.gatewayToken == "" {
+		return settings{}, errors.New("NOTIFICATION_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
 	}
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
 		return settings{}, fmt.Errorf("parse REDIS_URL: %w", err)
@@ -76,6 +88,18 @@ func loadSettings() (settings, error) {
 	}
 	if _, err := url.ParseRequestURI("https://" + value.gatewayServerName); err != nil {
 		return settings{}, fmt.Errorf("invalid GATEWAY_TLS_SERVER_NAME: %w", err)
+	}
+	return value, nil
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
 	}
 	return value, nil
 }
@@ -204,7 +228,8 @@ type notificationRequest struct {
 }
 
 type httpGatewayNotifier struct {
-	client *http.Client
+	client       *http.Client
+	serviceToken string
 }
 
 func (notifier httpGatewayNotifier) Notify(ctx context.Context, connection gatewayConnection, path string, message json.RawMessage) error {
@@ -222,6 +247,9 @@ func (notifier httpGatewayNotifier) Notify(ctx context.Context, connection gatew
 		return fmt.Errorf("create gateway notification request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if notifier.serviceToken != "" {
+		request.Header.Set("Authorization", "Bearer "+notifier.serviceToken)
+	}
 	response, err := notifier.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("call gateway %s: %w", endpoint, err)
@@ -449,9 +477,15 @@ func newKafkaReader(value settings) (*kafka.Reader, error) {
 }
 
 func newGatewayHTTPClient(value settings) (*http.Client, error) {
-	certificate, err := tls.LoadX509KeyPair(value.clientCertFile, value.clientKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load notification service TLS certificate and key: %w", err)
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: value.gatewayServerName}
+	if value.internalMTLSEnabled {
+		certificate, err := tls.LoadX509KeyPair(value.clientCertFile, value.clientKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load notification service TLS certificate and key: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{certificate}
+	} else if strings.TrimSpace(value.gatewayToken) == "" {
+		return nil, errors.New("NOTIFICATION_SERVICE_TOKEN is required when internal mTLS is disabled")
 	}
 	caPEM, err := os.ReadFile(value.gatewayCAFile)
 	if err != nil {
@@ -461,12 +495,10 @@ func newGatewayHTTPClient(value settings) (*http.Client, error) {
 	if !rootCAs.AppendCertsFromPEM(caPEM) {
 		return nil, errors.New("gateway TLS CA file contains no valid certificates")
 	}
+	tlsConfig.RootCAs = rootCAs
 	return &http.Client{
 		Timeout: 10 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate},
-			RootCAs: rootCAs, ServerName: value.gatewayServerName,
-		}},
+		Transport: &http.Transport{TLSClientConfig: tlsConfig},
 	}, nil
 }
 
@@ -494,7 +526,7 @@ func run(ctx context.Context) error {
 
 	service := notificationService{
 		connections: redisConnectionFinder{client: redisClient, prefix: value.redisPrefix},
-		notifier:    httpGatewayNotifier{client: httpClient},
+		notifier:    httpGatewayNotifier{client: httpClient, serviceToken: value.gatewayToken},
 	}
 	log.Printf("notification service started topic=%s consumer_group=%s",
 		deliveryEventsTopic, value.consumerGroup)

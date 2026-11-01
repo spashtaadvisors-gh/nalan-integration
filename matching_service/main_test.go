@@ -146,6 +146,13 @@ func TestOfferAcceptanceRequiresGatewayCertificate(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
 	}
+
+	dockerRequest := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+	dockerResponse := httptest.NewRecorder()
+	newRouter(api{disableInternalMTLS: true}).ServeHTTP(dockerResponse, dockerRequest)
+	if dockerResponse.Code != http.StatusBadRequest {
+		t.Fatalf("Docker HTTP status = %d, want request to pass transport auth and fail body validation", dockerResponse.Code)
+	}
 }
 
 func TestOffersGinEndpointAcceptsOffer(t *testing.T) {

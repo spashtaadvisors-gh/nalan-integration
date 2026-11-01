@@ -99,6 +99,22 @@ func TestValidateRoles(t *testing.T) {
 	}
 }
 
+func TestDockerModeUsesGatewayBearerTokenInsteadOfMTLS(t *testing.T) {
+	service := api{disableInternalMTLS: true, gatewayToken: "docker-dev-token"}
+	request := httptest.NewRequest(http.MethodPost, "/delivery", nil)
+	if service.authorizeGateway(request) {
+		t.Fatal("request without gateway token was authorized")
+	}
+	request.Header.Set("Authorization", "Bearer wrong-token")
+	if service.authorizeGateway(request) {
+		t.Fatal("request with incorrect gateway token was authorized")
+	}
+	request.Header.Set("Authorization", "Bearer docker-dev-token")
+	if !service.authorizeGateway(request) {
+		t.Fatal("request with the configured gateway token was rejected")
+	}
+}
+
 func TestMilestoneTransitionRequiresOrderedProgress(t *testing.T) {
 	tests := []struct {
 		name      string

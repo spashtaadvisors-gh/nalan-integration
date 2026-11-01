@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,9 +38,14 @@ type settings struct {
 	availabilityKey       string
 	locationMaxAge        time.Duration
 	offerTTL              time.Duration
+	internalMTLSEnabled    bool
 }
 
 func loadSettings() (settings, error) {
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	if err != nil {
+		return settings{}, err
+	}
 	value := settings{
 		databaseURL:           os.Getenv("DATABASE_URL"),
 		redisURL:              envOrDefault("REDIS_URL", "redis://redis:6379/0"),
@@ -56,6 +62,7 @@ func loadSettings() (settings, error) {
 		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
 		locationMaxAge:        2 * time.Minute,
 		offerTTL:              60 * time.Second,
+		internalMTLSEnabled:   internalMTLSEnabled,
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL":                    value.databaseURL,
@@ -92,6 +99,18 @@ func envOrDefault(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return value, nil
 }
 
 func normalizeDatabaseURL(databaseURL string) string {
@@ -182,14 +201,17 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer deliveryReader.Close()
-	tlsConfig, err := newServerTLSConfig(value)
-	if err != nil {
-		return err
+	var tlsConfig *tls.Config
+	if value.internalMTLSEnabled {
+		tlsConfig, err = newServerTLSConfig(value)
+		if err != nil {
+			return err
+		}
 	}
 	service := matchingService{db: database, redis: redisClient, config: value}
 	server := &http.Server{
 		Addr:              value.listenAddress,
-		Handler:           newRouter(api{db: database}),
+		Handler:           newRouter(api{db: database, disableInternalMTLS: !value.internalMTLSEnabled}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -202,9 +224,16 @@ func run(ctx context.Context) error {
 	go func() { workerErrors <- service.consumeDeliveryEvents(workerCtx, deliveryReader) }()
 	serverErrors := make(chan error, 1)
 	go func() {
-		log.Printf("matching API listening with gateway mTLS on %s", value.listenAddress)
-		if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErrors <- fmt.Errorf("serve matching API: %w", err)
+		var serveErr error
+		if value.internalMTLSEnabled {
+			log.Printf("matching API listening with gateway mTLS on %s", value.listenAddress)
+			serveErr = server.ListenAndServeTLS("", "")
+		} else {
+			log.Printf("matching API listening over private Docker HTTP on %s", value.listenAddress)
+			serveErr = server.ListenAndServe()
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			serverErrors <- fmt.Errorf("serve matching API: %w", serveErr)
 		}
 	}()
 

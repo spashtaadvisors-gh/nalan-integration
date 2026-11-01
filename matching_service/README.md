@@ -31,8 +31,8 @@ These keys can be changed with `REDIS_PARTNER_GEO_KEY`,
 ## API
 
 `POST /offers` accepts requests only over mutual TLS from the websocket
-gateway. The gateway client certificate must chain to
-`/run/secrets/gateway-cert`.
+gateway by default. The local Docker launcher uses plain HTTP on the private
+Docker network; it does not publish the Matching Service port to the host.
 
 ```http
 POST /offers
@@ -73,31 +73,23 @@ REDIS_URL=redis://redis:6379/0
 KAFKA_ENDPOINT=kafka:9092
 KAFKA_SSL_CA_FILE=/run/secrets/kafka/ca.crt
 LISTEN_ADDR=:8443
+INTERNAL_MTLS_ENABLED=true
 PARTNER_LOCATION_MAX_AGE=2m
 OFFER_TTL=60s
 ```
 
-At startup, the service loads its server certificate from
+When internal mTLS is enabled, the service loads its server certificate from
 `/run/secrets/tls-cert`, its private key from `/run/secrets/tls-key`, and the
 gateway client CA certificate from `/run/secrets/gateway-cert`. These files
-must be mounted into the container; they are not packaged in the image. The
-`scripts/start-matching-service.sh` launcher mounts the locally generated
-certificates there and accepts host paths through
-`MATCHING_TLS_CERTIFICATE_PATH`, `MATCHING_TLS_PRIVATE_KEY_PATH`, and
-`MATCHING_GATEWAY_CERTIFICATE_PATH`.
+must be mounted into the container; they are not packaged in the image. In
+local Docker mode, the launcher sets `INTERNAL_MTLS_ENABLED=false` and uses
+HTTP on port `8081`; the service remains reachable only on the private Docker
+network.
 
 The consumer uses the `delivery-matching` group for `delivery-events`. Kafka
 connections use SASL_SSL with SCRAM-SHA-512.
 
 ## Build and run
-
-Generate the local self-signed certificates before starting the stack:
-
-```sh
-./scripts/generate-mtls-certs.sh
-```
-
-This writes certificates to `/home/settiy` with the names expected by the service startup scripts, and adds the gateway and notification CA certificates to the host trust store when `update-ca-certificates` is available.
 
 Build from the repository root:
 
@@ -108,8 +100,8 @@ docker build \
   matching_service
 ```
 
-Use `scripts/start-matching-service.sh` to run the worker and HTTPS API
-together. The deployment must provide the Redis key contract described above.
+Use `scripts/start-matching-service.sh` to run the worker and HTTP API together.
+The deployment must provide the Redis key contract described above.
 The database schema is managed externally. Fresh schema creation includes a
 unique `(delivery_id, partner_user_id)` constraint and the `CANCELLED` offer
 status. Existing databases must apply

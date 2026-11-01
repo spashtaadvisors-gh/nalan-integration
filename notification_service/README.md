@@ -51,20 +51,18 @@ REDIS_CONNECTION_PREFIX=routerunner:ws
 KAFKA_ENDPOINT=kafka:9092
 KAFKA_NOTIFICATION_CONSUMER_GROUP=delivery-notifications
 GATEWAY_TLS_SERVER_NAME=websocket-gateway
+INTERNAL_MTLS_ENABLED=true
 ```
 
 Kafka connections use SASL_SSL with SCRAM-SHA-512. At startup, the service
-loads the Kafka CA certificate from `/run/secrets/kafka-cert`. Gateway calls
-use mutual TLS: the worker presents its client certificate from
-`/run/secrets/tls-cert` with its key from `/run/secrets/tls-key`, and validates
-gateway certificates against the CA certificate at `/run/secrets/gateway-cert`.
-These files must be mounted into the container; they are not packaged in the
-image. The `scripts/start-notification-service.sh` launcher mounts the locally
-generated certificates there and accepts host paths through
-`KAFKA_CA_CERTIFICATE_PATH`, `NOTIFICATION_TLS_CERTIFICATE_PATH`,
-`NOTIFICATION_TLS_PRIVATE_KEY_PATH`, and `GATEWAY_CLIENT_CA_PATH`. The worker
-certificate must chain to the gateway's notification-service CA and identify
-`notification-service` by default.
+loads the Kafka CA certificate from `/run/secrets/kafka-cert`.
+
+Gateway calls use mTLS by default. In local Docker mode, the notification
+service makes an HTTPS request to the public gateway listener, verifies the
+gateway certificate against `/run/secrets/gateway-cert`, and authenticates
+with `NOTIFICATION_SERVICE_TOKEN`; it does not load a client certificate or
+private key. Set `INTERNAL_MTLS_ENABLED=false` for this mode. The gateway CA
+certificate is mounted at runtime and is not included in the image.
 
 ## Build and run
 
