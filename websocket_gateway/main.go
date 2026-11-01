@@ -64,12 +64,24 @@ type settings struct {
 	mobileAuthServiceURL      string
 	locationServiceURL        string
 	allowedOrigins            map[string]struct{}
+	authOffLocalMode          bool
+	localTestUserID           string
 }
 
 func loadSettings() (settings, error) {
-	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
 	if err != nil {
 		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", !authOffLocalMode)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && internalMTLSEnabled {
+		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
 	}
 	defaultDeliveryURL := defaultDeliveryMTLSURL
 	if !internalMTLSEnabled {
@@ -93,6 +105,8 @@ func loadSettings() (settings, error) {
 		mobileAuthServiceURL:      envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
 		locationServiceURL:        envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
 		allowedOrigins:            make(map[string]struct{}),
+		authOffLocalMode:          authOffLocalMode,
+		localTestUserID:           strings.TrimSpace(os.Getenv("LOCAL_TEST_USER_ID")),
 	}
 	for name, value := range map[string]string{
 		"DATABASE_URL":         cfg.databaseURL,
@@ -108,7 +122,11 @@ func loadSettings() (settings, error) {
 	if (cfg.certFile == "") != (cfg.keyFile == "") {
 		return settings{}, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")
 	}
-	if !cfg.internalMTLSEnabled {
+	if cfg.authOffLocalMode {
+		if _, err := uuid.Parse(cfg.localTestUserID); err != nil {
+			return settings{}, errors.New("LOCAL_TEST_USER_ID must be a UUID when AUTH_OFF_LOCAL_MODE is true")
+		}
+	} else if !cfg.internalMTLSEnabled {
 		if cfg.notificationServiceToken == "" {
 			return settings{}, errors.New("NOTIFICATION_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
 		}
@@ -336,7 +354,7 @@ func newDeliveryHTTPClient(cfg settings) (*deliveryHTTPClient, error) {
 		transport.TLSClientConfig = &tls.Config{
 			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, RootCAs: roots,
 		}
-	} else if strings.TrimSpace(cfg.deliveryServiceToken) == "" {
+	} else if !cfg.authOffLocalMode && strings.TrimSpace(cfg.deliveryServiceToken) == "" {
 		return nil, errors.New("GATEWAY_DELIVERY_TOKEN is required when internal mTLS is disabled")
 	}
 	return &deliveryHTTPClient{
@@ -607,6 +625,8 @@ type gateway struct {
 	notificationClientDNSName string
 	requireNotificationMTLS   bool
 	notificationServiceToken  string
+	authOffLocalMode          bool
+	localTestUserID           string
 	deliveryService           deliveryServiceCaller
 	mobileAuthProxy           http.Handler
 	locationServiceProxy      http.Handler
@@ -681,7 +701,9 @@ type notificationRequest struct {
 }
 
 func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
-	if g.requireNotificationMTLS {
+	if g.authOffLocalMode {
+		// The unauthenticated callback is available only in the local test mode.
+	} else if g.requireNotificationMTLS {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
 			http.Error(w, "verified notification service certificate required", http.StatusUnauthorized)
 			return
@@ -770,22 +792,30 @@ func hasBearerToken(header, expected string) bool {
 }
 
 func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
-	token, ok := bearerToken(r.Header.Get("Authorization"))
-	if !ok {
-		http.Error(w, "bearer token required", http.StatusUnauthorized)
-		return
-	}
-	authCtx, cancelAuth := context.WithTimeout(r.Context(), 3*time.Second)
-	identity, err := g.authenticator.Authenticate(authCtx, token)
-	cancelAuth()
-	if err != nil {
-		if !errors.Is(err, errInvalidToken) {
-			log.Printf("authenticate websocket connection: %v", err)
-			http.Error(w, "authentication service unavailable", http.StatusServiceUnavailable)
+	var currentIdentity identity
+	if g.authOffLocalMode {
+		currentIdentity = identity{
+			UserID: g.localTestUserID, DeviceSessionID: "local-test-session",
+		}
+	} else {
+		token, ok := bearerToken(r.Header.Get("Authorization"))
+		if !ok {
+			http.Error(w, "bearer token required", http.StatusUnauthorized)
 			return
 		}
-		http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
-		return
+		authCtx, cancelAuth := context.WithTimeout(r.Context(), 3*time.Second)
+		var err error
+		currentIdentity, err = g.authenticator.Authenticate(authCtx, token)
+		cancelAuth()
+		if err != nil {
+			if !errors.Is(err, errInvalidToken) {
+				log.Printf("authenticate websocket connection: %v", err)
+				http.Error(w, "authentication service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	upgrader := websocket.Upgrader{
@@ -807,7 +837,7 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	record := connectionRecord{
-		ConnectionID: uuid.NewString(), UserID: identity.UserID, DeviceSessionID: identity.DeviceSessionID,
+		ConnectionID: uuid.NewString(), UserID: currentIdentity.UserID, DeviceSessionID: currentIdentity.DeviceSessionID,
 		GatewayURL:  g.instanceURL,
 		ConnectedAt: now, LastSeenAt: now,
 	}
@@ -843,15 +873,17 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		refreshCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if err := g.authenticator.ValidateSession(refreshCtx, identity); err != nil {
-			if errors.Is(err, errInvalidToken) {
-				_ = socket.WriteControl(websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "mobile session revoked or expired"),
-					time.Now().Add(time.Second))
-				return err
+		if !g.authOffLocalMode {
+			if err := g.authenticator.ValidateSession(refreshCtx, currentIdentity); err != nil {
+				if errors.Is(err, errInvalidToken) {
+					_ = socket.WriteControl(websocket.CloseMessage,
+						websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "mobile session revoked or expired"),
+						time.Now().Add(time.Second))
+					return err
+				}
+				log.Printf("revalidate mobile session for connection %s: %v", record.ConnectionID, err)
+				return fmt.Errorf("revalidate mobile session: %w", err)
 			}
-			log.Printf("revalidate mobile session for connection %s: %v", record.ConnectionID, err)
-			return fmt.Errorf("revalidate mobile session: %w", err)
 		}
 		if err := g.registry.Refresh(refreshCtx, record, connectionTTL); err != nil {
 			log.Printf("refresh websocket connection %s in Redis: %v", record.ConnectionID, err)
@@ -1203,6 +1235,8 @@ func main() {
 		cfg.gatewayInstanceURL, cfg.notificationClientDNSName)
 	gateway.requireNotificationMTLS = cfg.internalMTLSEnabled
 	gateway.notificationServiceToken = cfg.notificationServiceToken
+	gateway.authOffLocalMode = cfg.authOffLocalMode
+	gateway.localTestUserID = cfg.localTestUserID
 	gateway.deliveryService = deliveryClient
 	gateway.mobileAuthProxy = mobileAuthProxy
 	gateway.locationServiceProxy = locationServiceProxy

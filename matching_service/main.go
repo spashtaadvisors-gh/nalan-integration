@@ -41,12 +41,23 @@ type settings struct {
 	offerTTL              time.Duration
 	internalMTLSEnabled   bool
 	matchingServiceToken  string
+	authOffLocalMode      bool
 }
 
 func loadSettings() (settings, error) {
-	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
 	if err != nil {
 		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", !authOffLocalMode)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && internalMTLSEnabled {
+		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
 	}
 	value := settings{
 		databaseURL:           os.Getenv("DATABASE_URL"),
@@ -66,6 +77,7 @@ func loadSettings() (settings, error) {
 		offerTTL:              60 * time.Second,
 		internalMTLSEnabled:   internalMTLSEnabled,
 		matchingServiceToken:  strings.TrimSpace(os.Getenv("MATCHING_SERVICE_TOKEN")),
+		authOffLocalMode:      authOffLocalMode,
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL":                    value.databaseURL,
@@ -91,7 +103,7 @@ func loadSettings() (settings, error) {
 		}
 		value.offerTTL = duration
 	}
-	if !value.internalMTLSEnabled && value.matchingServiceToken == "" {
+	if !value.internalMTLSEnabled && !value.authOffLocalMode && value.matchingServiceToken == "" {
 		return settings{}, errors.New("MATCHING_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
 	}
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
@@ -221,6 +233,7 @@ func run(ctx context.Context) error {
 			db:                  database,
 			disableInternalMTLS: !value.internalMTLSEnabled,
 			serviceToken:        value.matchingServiceToken,
+			authOffLocalMode:    value.authOffLocalMode,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

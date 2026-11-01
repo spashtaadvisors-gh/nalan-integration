@@ -11,11 +11,13 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/google/uuid"
 )
 
 type settings struct {
@@ -26,9 +28,15 @@ type settings struct {
 	smsBearerToken string
 	otpPepper      string
 	sessionTTL     time.Duration
+	authOffLocalMode bool
+	localTestUserID  string
 }
 
 func loadSettings() (settings, error) {
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
+	if err != nil {
+		return settings{}, err
+	}
 	cfg := settings{
 		databaseURL:    strings.TrimSpace(os.Getenv("DATABASE_URL")),
 		listenAddress:  envOrDefault("LISTEN_ADDR", ":8080"),
@@ -37,12 +45,22 @@ func loadSettings() (settings, error) {
 		smsBearerToken: strings.TrimSpace(os.Getenv("SMS_PROVIDER_BEARER_TOKEN")),
 		otpPepper:      os.Getenv("OTP_PEPPER"),
 		sessionTTL:     30 * 24 * time.Hour,
+		authOffLocalMode: authOffLocalMode,
+		localTestUserID: strings.TrimSpace(os.Getenv("LOCAL_TEST_USER_ID")),
 	}
 	if cfg.databaseURL == "" {
 		return settings{}, errors.New("DATABASE_URL is required")
 	}
 	if cfg.environment != "development" && cfg.environment != "production" {
 		return settings{}, errors.New("APP_ENV must be development or production")
+	}
+	if cfg.authOffLocalMode {
+		if cfg.environment != "development" {
+			return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+		}
+		if _, err := uuid.Parse(cfg.localTestUserID); err != nil {
+			return settings{}, errors.New("LOCAL_TEST_USER_ID must be a UUID when AUTH_OFF_LOCAL_MODE is true")
+		}
 	}
 	if cfg.environment == "production" {
 		providerURL, err := url.Parse(cfg.smsProviderURL)
@@ -74,6 +92,18 @@ func envOrDefault(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return value, nil
 }
 
 type service struct {

@@ -44,12 +44,23 @@ type settings struct {
 	gatewayServerName string
 	internalMTLSEnabled bool
 	gatewayToken       string
+	authOffLocalMode   bool
 }
 
 func loadSettings() (settings, error) {
-	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
 	if err != nil {
 		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", !authOffLocalMode)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && internalMTLSEnabled {
+		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
 	}
 	value := settings{
 		redisURL:          envOrDefault("REDIS_URL", "redis://redis:6379/0"),
@@ -65,6 +76,7 @@ func loadSettings() (settings, error) {
 		gatewayServerName: envOrDefault("GATEWAY_TLS_SERVER_NAME", "websocket-gateway"),
 		internalMTLSEnabled: internalMTLSEnabled,
 		gatewayToken:       strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
+		authOffLocalMode:   authOffLocalMode,
 	}
 	for name, configured := range map[string]string{
 		"KAFKA_NOTIFICATION_SERVICE_USERNAME": value.kafkaUsername,
@@ -74,7 +86,7 @@ func loadSettings() (settings, error) {
 			return settings{}, fmt.Errorf("%s is required", name)
 		}
 	}
-	if !value.internalMTLSEnabled && value.gatewayToken == "" {
+	if !value.internalMTLSEnabled && !value.authOffLocalMode && value.gatewayToken == "" {
 		return settings{}, errors.New("NOTIFICATION_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
 	}
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
@@ -484,7 +496,7 @@ func newGatewayHTTPClient(value settings) (*http.Client, error) {
 			return nil, fmt.Errorf("load notification service TLS certificate and key: %w", err)
 		}
 		tlsConfig.Certificates = []tls.Certificate{certificate}
-	} else if strings.TrimSpace(value.gatewayToken) == "" {
+	} else if !value.authOffLocalMode && strings.TrimSpace(value.gatewayToken) == "" {
 		return nil, errors.New("NOTIFICATION_SERVICE_TOKEN is required when internal mTLS is disabled")
 	}
 	caPEM, err := os.ReadFile(value.gatewayCAFile)

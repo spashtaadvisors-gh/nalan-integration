@@ -491,6 +491,10 @@ func createSessionTx(ctx context.Context, tx *sql.Tx, deviceID, userID string, t
 }
 
 func (s *service) logout(w http.ResponseWriter, r *http.Request) {
+	if s.settings.authOffLocalMode {
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
 	token, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "bearer token required")
@@ -544,6 +548,9 @@ func (s *service) authenticatedUser(ctx context.Context, token string) (string, 
 }
 
 func requestUserID(s *service, r *http.Request) (string, error) {
+	if s.settings.authOffLocalMode {
+		return s.settings.localTestUserID, nil
+	}
 	token, ok := bearerToken(r.Header.Get("Authorization"))
 	if !ok {
 		return "", errInvalidBearerToken

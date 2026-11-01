@@ -35,12 +35,23 @@ type settings struct {
 	gatewayDNSName        string
 	internalMTLSEnabled   bool
 	gatewayToken          string
+	authOffLocalMode      bool
 }
 
 func loadSettings() (settings, error) {
-	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", true)
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
 	if err != nil {
 		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", !authOffLocalMode)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && internalMTLSEnabled {
+		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
 	}
 	value := settings{
 		databaseURL:           os.Getenv("DATABASE_URL"),
@@ -51,6 +62,7 @@ func loadSettings() (settings, error) {
 		gatewayDNSName:        envOrDefault("GATEWAY_CLIENT_DNS_NAME", "websocket-gateway"),
 		internalMTLSEnabled:   internalMTLSEnabled,
 		gatewayToken:          strings.TrimSpace(os.Getenv("GATEWAY_DELIVERY_TOKEN")),
+		authOffLocalMode:      authOffLocalMode,
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL": value.databaseURL,
@@ -59,7 +71,7 @@ func loadSettings() (settings, error) {
 			return settings{}, fmt.Errorf("%s is required", name)
 		}
 	}
-	if !value.internalMTLSEnabled && value.gatewayToken == "" {
+	if !value.internalMTLSEnabled && !value.authOffLocalMode && value.gatewayToken == "" {
 		return settings{}, errors.New("GATEWAY_DELIVERY_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
 	}
 	return value, nil
@@ -242,6 +254,7 @@ type api struct {
 	db                  *gorm.DB
 	disableInternalMTLS bool
 	gatewayToken        string
+	authOffLocalMode    bool
 }
 
 func newRouter(service api) *gin.Engine {
@@ -440,6 +453,9 @@ func (service api) reportMilestone(context *gin.Context) {
 }
 
 func (service api) authorizeGateway(request *http.Request) bool {
+	if service.authOffLocalMode {
+		return true
+	}
 	if !service.disableInternalMTLS {
 		return request.TLS != nil && len(request.TLS.VerifiedChains) > 0
 	}
@@ -705,7 +721,8 @@ func run(ctx context.Context) error {
 	server := &http.Server{
 		Addr:              value.listenAddress,
 		Handler: newRouter(api{
-			db: database, disableInternalMTLS: !value.internalMTLSEnabled, gatewayToken: value.gatewayToken,
+			db: database, disableInternalMTLS: !value.internalMTLSEnabled,
+			gatewayToken: value.gatewayToken, authOffLocalMode: value.authOffLocalMode,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

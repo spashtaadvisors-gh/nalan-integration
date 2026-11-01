@@ -22,6 +22,7 @@ type api struct {
 	db                  *gorm.DB
 	disableInternalMTLS bool
 	serviceToken        string
+	authOffLocalMode    bool
 }
 
 type acceptOfferRequest struct {
@@ -111,6 +112,9 @@ func (service api) acceptOffer(context *gin.Context) {
 }
 
 func (service api) authorized(request *http.Request) bool {
+	if service.authOffLocalMode {
+		return true
+	}
 	if !service.disableInternalMTLS {
 		return request.TLS != nil && len(request.TLS.VerifiedChains) > 0
 	}
