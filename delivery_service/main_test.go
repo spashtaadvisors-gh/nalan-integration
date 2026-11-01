@@ -115,6 +115,14 @@ func TestDockerModeUsesGatewayBearerTokenInsteadOfMTLS(t *testing.T) {
 	}
 }
 
+func TestAuthOffLocalModeAcceptsUnauthenticatedGatewayRequest(t *testing.T) {
+	service := api{disableInternalMTLS: true, authOffLocalMode: true}
+	request := httptest.NewRequest(http.MethodPost, "/delivery", nil)
+	if !service.authorizeGateway(request) {
+		t.Fatal("unauthenticated request was rejected in auth-off local mode")
+	}
+}
+
 func TestMilestoneTransitionRequiresOrderedProgress(t *testing.T) {
 	tests := []struct {
 		name      string

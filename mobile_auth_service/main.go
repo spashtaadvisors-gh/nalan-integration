@@ -16,18 +16,18 @@ import (
 	"syscall"
 	"time"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/google/uuid"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 type settings struct {
-	databaseURL    string
-	listenAddress  string
-	environment    string
-	smsProviderURL string
-	smsBearerToken string
-	otpPepper      string
-	sessionTTL     time.Duration
+	databaseURL      string
+	listenAddress    string
+	environment      string
+	smsProviderURL   string
+	smsBearerToken   string
+	otpPepper        string
+	sessionTTL       time.Duration
 	authOffLocalMode bool
 	localTestUserID  string
 }
@@ -38,15 +38,15 @@ func loadSettings() (settings, error) {
 		return settings{}, err
 	}
 	cfg := settings{
-		databaseURL:    strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		listenAddress:  envOrDefault("LISTEN_ADDR", ":8080"),
-		environment:    strings.ToLower(envOrDefault("APP_ENV", "production")),
-		smsProviderURL: strings.TrimSpace(os.Getenv("SMS_PROVIDER_URL")),
-		smsBearerToken: strings.TrimSpace(os.Getenv("SMS_PROVIDER_BEARER_TOKEN")),
-		otpPepper:      os.Getenv("OTP_PEPPER"),
-		sessionTTL:     30 * 24 * time.Hour,
+		databaseURL:      strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		listenAddress:    envOrDefault("LISTEN_ADDR", ":8080"),
+		environment:      strings.ToLower(envOrDefault("APP_ENV", "production")),
+		smsProviderURL:   strings.TrimSpace(os.Getenv("SMS_PROVIDER_URL")),
+		smsBearerToken:   strings.TrimSpace(os.Getenv("SMS_PROVIDER_BEARER_TOKEN")),
+		otpPepper:        os.Getenv("OTP_PEPPER"),
+		sessionTTL:       30 * 24 * time.Hour,
 		authOffLocalMode: authOffLocalMode,
-		localTestUserID: strings.TrimSpace(os.Getenv("LOCAL_TEST_USER_ID")),
+		localTestUserID:  strings.TrimSpace(os.Getenv("LOCAL_TEST_USER_ID")),
 	}
 	if cfg.databaseURL == "" {
 		return settings{}, errors.New("DATABASE_URL is required")

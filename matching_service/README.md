@@ -32,8 +32,10 @@ These keys can be changed with `REDIS_PARTNER_GEO_KEY`,
 
 `POST /offers` accepts requests only over mutual TLS from the websocket
 gateway by default. The local Docker launcher uses plain HTTP on the private
-Docker network; it does not publish the Matching Service port to the host. In
-Docker mode it also requires `Authorization: Bearer $MATCHING_SERVICE_TOKEN`.
+Docker network; it does not publish the Matching Service port to the host. By
+default it also requires `Authorization: Bearer $MATCHING_SERVICE_TOKEN`.
+`AUTH_OFF_LOCAL_MODE=true` disables this service authentication for single-host
+testing, while request and delivery-state validation remain enabled.
 
 ```http
 POST /offers
@@ -83,9 +85,11 @@ When internal mTLS is enabled, the service loads its server certificate from
 `/run/secrets/tls-cert`, its private key from `/run/secrets/tls-key`, and the
 gateway client CA certificate from `/run/secrets/gateway-cert`. These files
 must be mounted into the container; they are not packaged in the image. In
-local Docker mode, the launcher sets `INTERNAL_MTLS_ENABLED=false`, requires
-`MATCHING_SERVICE_TOKEN`, and uses HTTP on port `8081`; the service remains
-reachable only on the private Docker network.
+local Docker mode, the launcher sets `INTERNAL_MTLS_ENABLED=false` and uses HTTP
+on port `8081`; the service remains reachable only on the private Docker
+network. `MATCHING_SERVICE_TOKEN` is required unless
+`AUTH_OFF_LOCAL_MODE=true`; auth-off mode requires `APP_ENV=development`. See
+[local Docker service security](../docs/local-docker-mode.md).
 
 The consumer uses the `delivery-matching` group for `delivery-events`. Kafka
 connections use SASL_SSL with SCRAM-SHA-512.

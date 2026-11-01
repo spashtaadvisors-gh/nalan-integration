@@ -96,6 +96,38 @@ func TestBearerTokenParsing(t *testing.T) {
 	}
 }
 
+func TestRequestUserIDUsesConfiguredLocalIdentityWithoutToken(t *testing.T) {
+	const localUserID = "7d047326-3289-4a6e-88db-c35ed10865b2"
+	svc := &service{settings: settings{
+		authOffLocalMode: true,
+		localTestUserID:  localUserID,
+	}}
+	userID, err := requestUserID(svc, httptest.NewRequest(http.MethodGet, "/api/profiles/me", nil))
+	if err != nil || userID != localUserID {
+		t.Fatalf("requestUserID = (%q, %v), want configured local identity", userID, err)
+	}
+}
+
+func TestLocalAuthOffSettingsRequireDevelopmentAndUUID(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
+	t.Setenv("AUTH_OFF_LOCAL_MODE", "true")
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("LOCAL_TEST_USER_ID", "7d047326-3289-4a6e-88db-c35ed10865b2")
+	if _, err := loadSettings(); err != nil {
+		t.Fatalf("valid local auth-off settings rejected: %v", err)
+	}
+
+	t.Setenv("APP_ENV", "production")
+	if _, err := loadSettings(); err == nil {
+		t.Fatal("auth-off mode was accepted outside development")
+	}
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("LOCAL_TEST_USER_ID", "not-a-uuid")
+	if _, err := loadSettings(); err == nil {
+		t.Fatal("auth-off mode accepted a non-UUID local test user")
+	}
+}
+
 func TestHealthReturnsUnavailableWithoutDatabase(t *testing.T) {
 	handler := newService(nil, settings{}).routes()
 	response := httptest.NewRecorder()

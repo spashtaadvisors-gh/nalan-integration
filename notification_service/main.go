@@ -31,20 +31,20 @@ const (
 )
 
 type settings struct {
-	redisURL          string
-	redisPrefix       string
-	kafkaEndpoint     string
-	kafkaUsername     string
-	kafkaPassword     string
-	kafkaCAFile       string
-	consumerGroup     string
-	clientCertFile    string
-	clientKeyFile     string
-	gatewayCAFile     string
-	gatewayServerName string
+	redisURL            string
+	redisPrefix         string
+	kafkaEndpoint       string
+	kafkaUsername       string
+	kafkaPassword       string
+	kafkaCAFile         string
+	consumerGroup       string
+	clientCertFile      string
+	clientKeyFile       string
+	gatewayCAFile       string
+	gatewayServerName   string
 	internalMTLSEnabled bool
-	gatewayToken       string
-	authOffLocalMode   bool
+	gatewayToken        string
+	authOffLocalMode    bool
 }
 
 func loadSettings() (settings, error) {
@@ -63,20 +63,20 @@ func loadSettings() (settings, error) {
 		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
 	}
 	value := settings{
-		redisURL:          envOrDefault("REDIS_URL", "redis://redis:6379/0"),
-		redisPrefix:       envOrDefault("REDIS_CONNECTION_PREFIX", "routerunner:ws"),
-		kafkaEndpoint:     envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
-		kafkaUsername:     strings.TrimSpace(os.Getenv("KAFKA_NOTIFICATION_SERVICE_USERNAME")),
-		kafkaPassword:     os.Getenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD"),
-		kafkaCAFile:       "/run/secrets/kafka-cert",
-		consumerGroup:     envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
-		clientCertFile:    "/run/secrets/tls-cert",
-		clientKeyFile:     "/run/secrets/tls-key",
-		gatewayCAFile:     envOrDefault("GATEWAY_TLS_CA_FILE", "/run/secrets/gateway-cert"),
-		gatewayServerName: envOrDefault("GATEWAY_TLS_SERVER_NAME", "websocket-gateway"),
+		redisURL:            envOrDefault("REDIS_URL", "redis://redis:6379/0"),
+		redisPrefix:         envOrDefault("REDIS_CONNECTION_PREFIX", "routerunner:ws"),
+		kafkaEndpoint:       envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
+		kafkaUsername:       strings.TrimSpace(os.Getenv("KAFKA_NOTIFICATION_SERVICE_USERNAME")),
+		kafkaPassword:       os.Getenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD"),
+		kafkaCAFile:         "/run/secrets/kafka-cert",
+		consumerGroup:       envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
+		clientCertFile:      "/run/secrets/tls-cert",
+		clientKeyFile:       "/run/secrets/tls-key",
+		gatewayCAFile:       envOrDefault("GATEWAY_TLS_CA_FILE", "/run/secrets/gateway-cert"),
+		gatewayServerName:   envOrDefault("GATEWAY_TLS_SERVER_NAME", "websocket-gateway"),
 		internalMTLSEnabled: internalMTLSEnabled,
-		gatewayToken:       strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
-		authOffLocalMode:   authOffLocalMode,
+		gatewayToken:        strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
+		authOffLocalMode:    authOffLocalMode,
 	}
 	for name, configured := range map[string]string{
 		"KAFKA_NOTIFICATION_SERVICE_USERNAME": value.kafkaUsername,
@@ -509,7 +509,7 @@ func newGatewayHTTPClient(value settings) (*http.Client, error) {
 	}
 	tlsConfig.RootCAs = rootCAs
 	return &http.Client{
-		Timeout: 10 * time.Second,
+		Timeout:   10 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: tlsConfig},
 	}, nil
 }

@@ -152,6 +152,39 @@ func TestWebSocketDeliveryRequestCallsDeliveryService(t *testing.T) {
 	}
 }
 
+func TestWebSocketAuthOffModeUsesConfiguredLocalIdentity(t *testing.T) {
+	const localUserID = "7d047326-3289-4a6e-88db-c35ed10865b2"
+	authenticator := &fakeAuthenticator{}
+	registry := newFakeRegistry()
+	gateway := newGateway(authenticator, registry, nil)
+	gateway.authOffLocalMode = true
+	gateway.localTestUserID = localUserID
+	server := httptest.NewServer(http.HandlerFunc(gateway.serveWebSocket))
+	defer server.Close()
+
+	socket, response, err := websocket.DefaultDialer.Dial("ws"+server.URL[len("http"):], nil)
+	if err != nil {
+		t.Fatalf("dial unauthenticated websocket (response %#v): %v", response, err)
+	}
+	defer socket.Close()
+	var welcome map[string]any
+	if err := socket.ReadJSON(&welcome); err != nil {
+		t.Fatalf("read connection welcome: %v", err)
+	}
+
+	select {
+	case record := <-registry.registered:
+		if record.UserID != localUserID || record.DeviceSessionID != "local-test-session" {
+			t.Fatalf("registered identity = %+v", record)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("websocket connection was not registered")
+	}
+	if authenticator.token != "" {
+		t.Fatalf("authenticator was called with token %q in auth-off mode", authenticator.token)
+	}
+}
+
 func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/delivery" {
@@ -199,6 +232,19 @@ func TestNotificationServiceBearerTokenAuthorization(t *testing.T) {
 	}
 	if hasBearerToken("Bearer notification-test-token", "") {
 		t.Fatal("request was authorized when the expected token was empty")
+	}
+}
+
+func TestAuthOffLocalModeAcceptsUnauthenticatedNotificationCallback(t *testing.T) {
+	gateway := newGateway(nil, newFakeRegistry(), nil)
+	gateway.authOffLocalMode = true
+	request := httptest.NewRequest(http.MethodPost, "/delivery", strings.NewReader(`{}`))
+	response := httptest.NewRecorder()
+
+	gateway.serveNotification(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want request validation status %d", response.Code, http.StatusBadRequest)
 	}
 }
 

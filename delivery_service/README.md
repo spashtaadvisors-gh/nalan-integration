@@ -5,12 +5,13 @@ The delivery service is a Gin-based Go API. In the default deployment mode,
 gateway. The gateway certificate must be signed by the configured client CA and
 identify the configured gateway DNS name.
 
-The local Docker launcher disables internal mTLS and serves HTTP only on the
-private Docker network. It requires `GATEWAY_DELIVERY_TOKEN` as a bearer token
-so the gateway remains authenticated. The service validates the requesting
-user and role headers, then inserts the delivery and its `DeliveryRequested`
-outbox event in one PostgreSQL transaction. The event payload includes
-`eventType` so consumers of `delivery-events` can route it.
+The local Docker launcher serves HTTP only on the private Docker network. By
+default it still requires `GATEWAY_DELIVERY_TOKEN`. For single-host testing,
+`AUTH_OFF_LOCAL_MODE=true` disables service authentication; request validation
+and user/role/ownership checks remain enabled. The service inserts the delivery
+and its `DeliveryRequested` outbox event in one PostgreSQL transaction. The
+event payload includes `eventType` so consumers of `delivery-events` can route
+it.
 
 Only callers with the `customer` role may create a delivery. `X-User-Id` must
 be a UUID present in `users.user_id`. Partner milestone reports require the
@@ -34,9 +35,12 @@ GATEWAY_CLIENT_DNS_NAME=websocket-gateway
 INTERNAL_MTLS_ENABLED=true
 ```
 
-Set `INTERNAL_MTLS_ENABLED=false` only for the local Docker HTTP mode. In that
-mode, `GATEWAY_DELIVERY_TOKEN` is required and the launcher listens on port
-`8080` without publishing the service port to the host.
+Set `INTERNAL_MTLS_ENABLED=false` for the local Docker HTTP mode. Unless
+`AUTH_OFF_LOCAL_MODE=true`, `GATEWAY_DELIVERY_TOKEN` is required. Auth-off mode
+also requires `APP_ENV=development` and `LOCAL_TEST_USER_ID` in the gateway
+configuration; see [local Docker service security](../docs/local-docker-mode.md).
+The launcher listens on port `8080` without publishing the service port to the
+host.
 
 When internal mTLS is enabled, the service loads its server certificate from
 `/run/secrets/tls-cert`, its private key from `/run/secrets/tls-key`, and the

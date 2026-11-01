@@ -60,6 +60,33 @@ func TestLocationPingAuthenticatesAndUpsertsSessionPartner(t *testing.T) {
 	}
 }
 
+func TestLocationPingUsesConfiguredLocalUserWithoutBearerToken(t *testing.T) {
+	const partnerID = "7d047326-3289-4a6e-88db-c35ed10865b2"
+	auth := &fakeLocationAuthenticator{partnerID: "unexpected-auth-result"}
+	store := &fakeLocationStore{}
+	handler := locationAPI{
+		authOffLocalMode: true,
+		localTestUserID:  partnerID,
+		auth:             auth,
+		store:            store,
+	}.updateLocation
+	request := httptest.NewRequest(http.MethodPost, "/location",
+		strings.NewReader(`{"latitude":37.3,"longitude":-121.8}`))
+	response := httptest.NewRecorder()
+
+	handler(response, request)
+
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body)
+	}
+	if auth.token != "" {
+		t.Fatalf("auth was called with token %q in auth-off mode", auth.token)
+	}
+	if store.upsertCallCount != 1 || store.location.PartnerID != partnerID {
+		t.Fatalf("stored location = %+v (calls %d)", store.location, store.upsertCallCount)
+	}
+}
+
 func TestLocationPingRejectsInvalidInputBeforeAuthentication(t *testing.T) {
 	tests := []struct {
 		name string

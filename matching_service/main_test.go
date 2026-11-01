@@ -168,6 +168,15 @@ func TestOfferAcceptanceRequiresDockerBearerToken(t *testing.T) {
 	}
 }
 
+func TestAuthOffLocalModeAcceptsUnauthenticatedRequest(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+	response := httptest.NewRecorder()
+	newRouter(api{disableInternalMTLS: true, authOffLocalMode: true}).ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want body validation status %d", response.Code, http.StatusBadRequest)
+	}
+}
+
 func TestOffersGinEndpointAcceptsOffer(t *testing.T) {
 	database, mock, closeDatabase := newMockDatabase(t)
 	defer closeDatabase()

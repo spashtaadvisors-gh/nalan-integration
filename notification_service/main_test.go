@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -62,9 +61,9 @@ func TestDockerGatewayClientUsesHTTPSWithoutClientCertificate(t *testing.T) {
 	}
 	client, err := newGatewayHTTPClient(settings{
 		internalMTLSEnabled: false,
-		gatewayToken:       "notification-test-token",
-		gatewayCAFile:      caPath,
-		gatewayServerName:  "localhost",
+		gatewayToken:        "notification-test-token",
+		gatewayCAFile:       caPath,
+		gatewayServerName:   "example.com",
 	})
 	if err != nil {
 		t.Fatalf("create Docker-mode gateway client: %v", err)
@@ -79,6 +78,45 @@ func TestDockerGatewayClientUsesHTTPSWithoutClientCertificate(t *testing.T) {
 	}, "/delivery", json.RawMessage(`{"eventType":"ItemDelivered"}`))
 	if err != nil {
 		t.Fatalf("send Docker-mode gateway notification: %v", err)
+	}
+}
+
+func TestAuthOffLocalModeUsesVerifiedHTTPSWithoutToken(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) != 0 {
+			t.Errorf("peer certificates = %d, want none in auth-off local mode", len(r.TLS.PeerCertificates))
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization = %q, want no service token", got)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	caPath := filepath.Join(t.TempDir(), "gateway-ca.pem")
+	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, certificatePEM, 0o600); err != nil {
+		t.Fatalf("write test CA certificate: %v", err)
+	}
+	client, err := newGatewayHTTPClient(settings{
+		authOffLocalMode:    true,
+		internalMTLSEnabled: false,
+		gatewayCAFile:       caPath,
+		gatewayServerName:   "example.com",
+	})
+	if err != nil {
+		t.Fatalf("create auth-off gateway client: %v", err)
+	}
+	defer client.CloseIdleConnections()
+
+	notifier := httpGatewayNotifier{client: client}
+	err = notifier.Notify(context.Background(), gatewayConnection{
+		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		UserID:       "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		GatewayURL:   server.URL,
+	}, "/delivery", json.RawMessage(`{"eventType":"ItemDelivered"}`))
+	if err != nil {
+		t.Fatalf("send auth-off local notification: %v", err)
 	}
 }
 

@@ -1,28 +1,29 @@
 # Local Docker service security
 
-The Docker launch scripts use a private bridge network for service-to-service
-traffic. Internal mTLS is disabled in this local mode:
+Use `AUTH_OFF_LOCAL_MODE=true` only for testing on a single developer machine.
+The launch scripts bind the gateway's host port to `127.0.0.1`; the other
+services are reachable only on the private `routerunner-net` Docker network.
+Do not enable this mode on a shared host, staging environment, or deployment.
 
-- The gateway calls Delivery over HTTP on `routerunner-net`.
-- Matching serves HTTP only on `routerunner-net`; its port is not published to
-  the host.
-- Notification calls the gateway over HTTPS, verifies the gateway's public
-  certificate, and authenticates with a bearer token. It does not present a
-  client certificate.
-- The gateway keeps HTTPS for mobile clients. Its certificate and key are
-  mounted at runtime and are not copied into the image.
-
-The Docker scripts require two local bearer tokens. Generate them once in your
-shell and keep them out of source control:
+Set the local mode and identify an existing user in the database:
 
 ```sh
-export GATEWAY_DELIVERY_TOKEN="$(openssl rand -hex 32)"
-export NOTIFICATION_SERVICE_TOKEN="$(openssl rand -hex 32)"
+export APP_ENV=development
+export AUTH_OFF_LOCAL_MODE=true
+export LOCAL_TEST_USER_ID="<existing user UUID>"
 ```
 
-The same `GATEWAY_DELIVERY_TOKEN` must be available when starting the gateway
-and Delivery Service. The same `NOTIFICATION_SERVICE_TOKEN` must be available
-when starting the gateway and Notification Service.
+The same `LOCAL_TEST_USER_ID` must be available to the gateway, Mobile Auth
+Service, and Location Service. It is used as the local WebSocket/profile/location
+identity. The account must exist in the database; business validation and
+delivery ownership checks remain enabled.
+
+In this mode, the services skip bearer-token and internal mTLS checks on
+service-to-service HTTP requests. WebSocket access and notification callbacks
+also skip user/service authentication. The public gateway listener remains
+HTTPS, with its certificate and private key mounted at runtime. Notification
+continues to verify that gateway certificate. `AUTH_OFF_LOCAL_MODE` defaults to
+`false`; enabling it requires `APP_ENV=development`.
 
 Generate a local HTTPS certificate for the gateway before starting the stack:
 
@@ -36,8 +37,9 @@ ignored `certs/` directory. Only the gateway leaf key is mounted into the
 gateway container. Notification mounts the CA certificate so it can verify the
 gateway's HTTPS certificate.
 
-The local CA is for development. Mobile clients and browsers must trust it, or
-the gateway should be configured with a certificate from a CA they already
-trust. The internal HTTP services are not published to host ports; keep them
-private to the Docker network. Use mTLS or another managed service identity
-mechanism outside this local Docker mode.
+This option disables only application-level authentication for local HTTP
+service calls. It does not disable Kafka SASL_SSL, database credentials, SMS
+provider authentication, request validation, or delivery ownership/role
+checks. Keep the local CA private and ensure mobile clients or browsers trust
+it. For shared environments, leave auth-off mode disabled and use the normal
+service identity configuration.

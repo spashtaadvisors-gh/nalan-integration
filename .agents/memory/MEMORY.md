@@ -1,0 +1,1 @@
+- [Go test dependency firewall](go-test-dependency-firewall.md) — old vulnerable Go modules can be blocked during tests; update to safe versions compatible with service and Docker toolchains.

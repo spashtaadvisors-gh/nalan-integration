@@ -21,9 +21,12 @@ if [[ "$auth_off_local_mode" == "true" ]]; then
     exit 1
   fi
   : "${LOCAL_TEST_USER_ID:?LOCAL_TEST_USER_ID is required unless AUTH_OFF_LOCAL_MODE=false}"
-else
+elif [[ "$auth_off_local_mode" == "false" ]]; then
   : "${GATEWAY_DELIVERY_TOKEN:?GATEWAY_DELIVERY_TOKEN is required unless AUTH_OFF_LOCAL_MODE=true}"
   : "${NOTIFICATION_SERVICE_TOKEN:?NOTIFICATION_SERVICE_TOKEN is required unless AUTH_OFF_LOCAL_MODE=true}"
+else
+  printf 'ERROR: AUTH_OFF_LOCAL_MODE must be true or false\n' >&2
+  exit 1
 fi
 
 for cert_path in "$server_certificate_path" "$server_private_key_path"; do

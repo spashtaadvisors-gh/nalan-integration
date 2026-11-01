@@ -719,7 +719,7 @@ func run(ctx context.Context) error {
 		}
 	}
 	server := &http.Server{
-		Addr:              value.listenAddress,
+		Addr: value.listenAddress,
 		Handler: newRouter(api{
 			db: database, disableInternalMTLS: !value.internalMTLSEnabled,
 			gatewayToken: value.gatewayToken, authOffLocalMode: value.authOffLocalMode,

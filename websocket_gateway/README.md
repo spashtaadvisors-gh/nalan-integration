@@ -52,7 +52,9 @@ The gateway posts the request to the Delivery Service's `/delivery` endpoint,
 setting `X-User-Id` from the authenticated mobile session (never from the
 message). Internal mTLS is enabled by default. The local Docker launcher uses
 private HTTP on the Docker network and authenticates with
-`GATEWAY_DELIVERY_TOKEN`. A successful creation is returned to that socket as
+`GATEWAY_DELIVERY_TOKEN` unless `AUTH_OFF_LOCAL_MODE=true`. In auth-off mode,
+the gateway uses the configured `LOCAL_TEST_USER_ID` as the socket identity.
+A successful creation is returned to that socket as
 `{"type":"delivery.created","delivery_id":"...","status":"REQUESTED"}`;
 validation failures return an `error` message.
 
@@ -89,7 +91,8 @@ to route a notification to the correct instance. Configure
 
 `POST /offers` and `POST /delivery` accept calls from the notification service.
 By default, the gateway requires its verified client certificate. In local
-Docker mode, it requires `NOTIFICATION_SERVICE_TOKEN` over HTTPS instead.
+Docker mode, it requires `NOTIFICATION_SERVICE_TOKEN` over HTTPS instead, unless
+`AUTH_OFF_LOCAL_MODE=true`.
 Each request identifies a `connectionId` and `userId`; the gateway checks that
 pair against the live Redis registry and writes the supplied JSON message to
 that socket.
@@ -105,8 +108,10 @@ Required environment variables:
 - `GATEWAY_INSTANCE_URL` (required HTTPS origin, for example
   `https://websocket-gateway:8443`)
 - `INTERNAL_MTLS_ENABLED` (default `true`; local Docker sets this to `false`)
+- `AUTH_OFF_LOCAL_MODE` (default `false`; requires `APP_ENV=development`)
+- `LOCAL_TEST_USER_ID` (existing user UUID; required in auth-off mode)
 - `GATEWAY_DELIVERY_TOKEN` and `NOTIFICATION_SERVICE_TOKEN` (required when
-  internal mTLS is disabled)
+  internal mTLS is disabled and auth-off mode is not enabled)
 
 Optional environment variables:
 
@@ -127,7 +132,9 @@ Optional environment variables:
 The gateway's public HTTPS certificate and private key are mounted at runtime;
 they are not included in the image. Internal service CA files are used only
 when internal mTLS is enabled. Local Docker mode uses HTTPS only for the
-public gateway listener and does not load internal service certificates.
+public gateway listener and does not load internal service certificates. Its
+host port is bound to loopback by the launcher; see
+[local Docker service security](../docs/local-docker-mode.md).
 
 ## Run
 
