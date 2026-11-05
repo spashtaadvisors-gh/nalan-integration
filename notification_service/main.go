@@ -3,14 +3,12 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -30,32 +28,22 @@ const (
 )
 
 type settings struct {
-	redisURL          string
-	redisPrefix       string
-	kafkaEndpoint     string
-	kafkaUsername     string
-	kafkaPassword     string
-	kafkaCAFile       string
-	consumerGroup     string
-	clientCertFile    string
-	clientKeyFile     string
-	gatewayCAFile     string
-	gatewayServerName string
+	redisURL      string
+	redisPrefix   string
+	kafkaEndpoint string
+	kafkaUsername string
+	kafkaPassword string
+	consumerGroup string
 }
 
 func loadSettings() (settings, error) {
 	value := settings{
-		redisURL:          envOrDefault("REDIS_URL", "redis://redis:6379/0"),
-		redisPrefix:       envOrDefault("REDIS_CONNECTION_PREFIX", "routerunner:ws"),
-		kafkaEndpoint:     envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
-		kafkaUsername:     strings.TrimSpace(os.Getenv("KAFKA_NOTIFICATION_SERVICE_USERNAME")),
-		kafkaPassword:     os.Getenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD"),
-		kafkaCAFile:       "/run/secrets/kafka-cert",
-		consumerGroup:     envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
-		clientCertFile:    "/run/secrets/tls-cert",
-		clientKeyFile:     "/run/secrets/tls-key",
-		gatewayCAFile:     "/run/secrets/gateway-cert",
-		gatewayServerName: envOrDefault("GATEWAY_TLS_SERVER_NAME", "websocket-gateway"),
+		redisURL:      envOrDefault("REDIS_URL", "redis://redis:6379/0"),
+		redisPrefix:   envOrDefault("REDIS_CONNECTION_PREFIX", "routerunner:ws"),
+		kafkaEndpoint: envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
+		kafkaUsername: strings.TrimSpace(os.Getenv("KAFKA_NOTIFICATION_SERVICE_USERNAME")),
+		kafkaPassword: os.Getenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD"),
+		consumerGroup: envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
 	}
 	for name, configured := range map[string]string{
 		"KAFKA_NOTIFICATION_SERVICE_USERNAME": value.kafkaUsername,
@@ -68,14 +56,8 @@ func loadSettings() (settings, error) {
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
 		return settings{}, fmt.Errorf("parse REDIS_URL: %w", err)
 	}
-	if strings.ContainsAny(value.gatewayServerName, "/?#@") || strings.TrimSpace(value.gatewayServerName) == "" {
-		return settings{}, errors.New("GATEWAY_TLS_SERVER_NAME must be a DNS name or IP address")
-	}
 	if strings.ContainsAny(value.redisPrefix, " \t\r\n") || strings.Trim(value.redisPrefix, ":") == "" {
 		return settings{}, errors.New("REDIS_CONNECTION_PREFIX must be a non-empty Redis key prefix")
-	}
-	if _, err := url.ParseRequestURI("https://" + value.gatewayServerName); err != nil {
-		return settings{}, fmt.Errorf("invalid GATEWAY_TLS_SERVER_NAME: %w", err)
 	}
 	return value, nil
 }
@@ -427,14 +409,6 @@ func newKafkaReader(value settings) (*kafka.Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
 	}
-	caPEM, err := os.ReadFile(value.kafkaCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read Kafka CA file: %w", err)
-	}
-	rootCAs := x509.NewCertPool()
-	if !rootCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("Kafka CA file contains no valid certificates")
-	}
 	return kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     []string{value.kafkaEndpoint},
 		Topic:       deliveryEventsTopic,
@@ -443,31 +417,20 @@ func newKafkaReader(value settings) (*kafka.Reader, error) {
 		Dialer: &kafka.Dialer{
 			Timeout:       10 * time.Second,
 			SASLMechanism: mechanism,
-			TLS:           &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: rootCAs},
+			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 	}), nil
 }
 
-func newGatewayHTTPClient(value settings) (*http.Client, error) {
-	certificate, err := tls.LoadX509KeyPair(value.clientCertFile, value.clientKeyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load notification service TLS certificate and key: %w", err)
-	}
-	caPEM, err := os.ReadFile(value.gatewayCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read gateway TLS CA file: %w", err)
-	}
-	rootCAs := x509.NewCertPool()
-	if !rootCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("gateway TLS CA file contains no valid certificates")
-	}
+func newGatewayHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate},
-			RootCAs: rootCAs, ServerName: value.gatewayServerName,
+			MinVersion: tls.VersionTLS12,
+			// TLS encrypts gateway calls without authenticating the gateway server.
+			InsecureSkipVerify: true,
 		}},
-	}, nil
+	}
 }
 
 func run(ctx context.Context) error {
@@ -481,10 +444,7 @@ func run(ctx context.Context) error {
 	}
 	redisClient := redis.NewClient(redisOptions)
 	defer redisClient.Close()
-	httpClient, err := newGatewayHTTPClient(value)
-	if err != nil {
-		return err
-	}
+	httpClient := newGatewayHTTPClient()
 	defer httpClient.CloseIdleConnections()
 	reader, err := newKafkaReader(value)
 	if err != nil {

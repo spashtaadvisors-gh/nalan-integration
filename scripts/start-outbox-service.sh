@@ -5,16 +5,10 @@ container_name=outbox-service
 image=outbox-service:latest
 network=routerunner-net
 database_host=${DATABASE_HOST:-host.docker.internal}
-ca_certificate_path=${KAFKA_CA_CERTIFICATE_PATH:-/home/settiy/kafka-broker_pubk.crt}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
 : "${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME:?KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME is required}"
 : "${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}"
-
-if [[ ! -f "$ca_certificate_path" ]]; then
-  printf 'ERROR: Kafka CA certificate not found: %s\n' "$ca_certificate_path" >&2
-  exit 1
-fi
 
 database_url="$DATABASE_URL"
 case "$database_url" in
@@ -31,7 +25,6 @@ docker run --detach \
   --network "$network" \
   --add-host "host.docker.internal:host-gateway" \
   --restart unless-stopped \
-  --mount "type=bind,source=${ca_certificate_path},target=/run/secrets/kafka-cert,readonly" \
   --env "DATABASE_URL=${database_url}" \
   --env "KAFKA_ENDPOINT=${KAFKA_ENDPOINT:-kafka:9092}" \
   --env "KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME=${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME}" \

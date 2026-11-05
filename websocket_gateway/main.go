@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -44,38 +43,32 @@ const (
 )
 
 type settings struct {
-	listenAddress             string
-	databaseURL               string
-	redisURL                  string
-	redisPrefix               string
-	certFile                  string
-	keyFile                   string
-	notificationCAFile        string
-	notificationClientDNSName string
-	gatewayInstanceURL        string
-	deliveryServiceURL        string
-	deliveryServiceCAFile     string
-	mobileAuthServiceURL      string
-	locationServiceURL        string
-	allowedOrigins            map[string]struct{}
+	listenAddress        string
+	databaseURL          string
+	redisURL             string
+	redisPrefix          string
+	certFile             string
+	keyFile              string
+	gatewayInstanceURL   string
+	deliveryServiceURL   string
+	mobileAuthServiceURL string
+	locationServiceURL   string
+	allowedOrigins       map[string]struct{}
 }
 
 func loadSettings() (settings, error) {
 	cfg := settings{
-		listenAddress:             envOrDefault("LISTEN_ADDR", defaultListenAddress),
-		databaseURL:               strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		redisURL:                  strings.TrimSpace(os.Getenv("REDIS_URL")),
-		redisPrefix:               envOrDefault("REDIS_CONNECTION_PREFIX", defaultRedisPrefix),
-		certFile:                  strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
-		keyFile:                   strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
-		notificationCAFile:        "/usr/local/share/ca-certificates/notification-service-ca.crt",
-		notificationClientDNSName: envOrDefault("NOTIFICATION_CLIENT_DNS_NAME", "notification-service"),
-		gatewayInstanceURL:        strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
-		deliveryServiceURL:        envOrDefault("DELIVERY_SERVICE_URL", defaultDeliveryURL),
-		deliveryServiceCAFile:     envOrDefault("DELIVERY_SERVICE_CA_FILE", "/usr/local/share/ca-certificates/delivery-service-ca.crt"),
-		mobileAuthServiceURL:      envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
-		locationServiceURL:        envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
-		allowedOrigins:            make(map[string]struct{}),
+		listenAddress:        envOrDefault("LISTEN_ADDR", defaultListenAddress),
+		databaseURL:          strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		redisURL:             strings.TrimSpace(os.Getenv("REDIS_URL")),
+		redisPrefix:          envOrDefault("REDIS_CONNECTION_PREFIX", defaultRedisPrefix),
+		certFile:             strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
+		keyFile:              strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
+		gatewayInstanceURL:   strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
+		deliveryServiceURL:   envOrDefault("DELIVERY_SERVICE_URL", defaultDeliveryURL),
+		mobileAuthServiceURL: envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
+		locationServiceURL:   envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
+		allowedOrigins:       make(map[string]struct{}),
 	}
 	for name, value := range map[string]string{
 		"DATABASE_URL":         cfg.databaseURL,
@@ -276,31 +269,21 @@ type deliveryHTTPClient struct {
 	client   *http.Client
 }
 
-func newDeliveryHTTPClient(cfg settings) (*deliveryHTTPClient, error) {
-	certificate, err := tls.LoadX509KeyPair(cfg.certFile, cfg.keyFile)
-	if err != nil {
-		return nil, fmt.Errorf("load gateway certificate for delivery service: %w", err)
-	}
-	caPEM, err := os.ReadFile(cfg.deliveryServiceCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read delivery service CA file: %w", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("delivery service CA file contains no valid certificates")
-	}
+func newDeliveryHTTPClient(cfg settings) *deliveryHTTPClient {
 	return &deliveryHTTPClient{
 		endpoint: cfg.deliveryServiceURL,
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{TLSClientConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, RootCAs: roots,
+				MinVersion: tls.VersionTLS12,
+				// TLS encrypts delivery calls without authenticating the delivery server.
+				InsecureSkipVerify: true,
 			}},
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		},
-	}, nil
+	}
 }
 
 func (c *deliveryHTTPClient) CreateDelivery(ctx context.Context, userID string, payload json.RawMessage) (int, []byte, error) {
@@ -548,35 +531,29 @@ func (r redisRegistry) find(ctx context.Context, indexKey string) ([]connectionR
 }
 
 type gateway struct {
-	authenticator             sessionAuthenticator
-	registry                  connectionRegistry
-	origins                   map[string]struct{}
-	instanceURL               string
-	notificationClientDNSName string
-	deliveryService           deliveryServiceCaller
-	mobileAuthProxy           http.Handler
-	locationServiceProxy      http.Handler
-	mu                        sync.Mutex
-	writeMu                   sync.Mutex
-	connections               map[string]*websocket.Conn
+	authenticator        sessionAuthenticator
+	registry             connectionRegistry
+	origins              map[string]struct{}
+	instanceURL          string
+	deliveryService      deliveryServiceCaller
+	mobileAuthProxy      http.Handler
+	locationServiceProxy http.Handler
+	mu                   sync.Mutex
+	writeMu              sync.Mutex
+	connections          map[string]*websocket.Conn
 }
 
 func newGateway(auth sessionAuthenticator, registry connectionRegistry, origins map[string]struct{}, instanceURL ...string) *gateway {
 	gatewayURL := ""
-	clientDNSName := "notification-service"
 	if len(instanceURL) > 0 {
 		gatewayURL = strings.TrimRight(instanceURL[0], "/")
 	}
-	if len(instanceURL) > 1 && strings.TrimSpace(instanceURL[1]) != "" {
-		clientDNSName = strings.TrimSpace(instanceURL[1])
-	}
 	return &gateway{
-		authenticator:             auth,
-		registry:                  registry,
-		origins:                   origins,
-		instanceURL:               gatewayURL,
-		notificationClientDNSName: clientDNSName,
-		connections:               make(map[string]*websocket.Conn),
+		authenticator: auth,
+		registry:      registry,
+		origins:       origins,
+		instanceURL:   gatewayURL,
+		connections:   make(map[string]*websocket.Conn),
 	}
 }
 
@@ -627,17 +604,6 @@ type notificationRequest struct {
 }
 
 func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
-	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
-		http.Error(w, "verified notification service certificate required", http.StatusUnauthorized)
-		return
-	}
-	if g.notificationClientDNSName != "" {
-		if err := r.TLS.PeerCertificates[0].VerifyHostname(g.notificationClientDNSName); err != nil {
-			http.Error(w, "notification service certificate identity is invalid", http.StatusUnauthorized)
-			return
-		}
-	}
-
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var request notificationRequest
 	decoder := json.NewDecoder(r.Body)
@@ -1055,19 +1021,9 @@ func notificationTLSConfig(cfg settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load gateway TLS certificate and key: %w", err)
 	}
-	caPEM, err := os.ReadFile(cfg.notificationCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read notification service CA file: %w", err)
-	}
-	clientCAs := x509.NewCertPool()
-	if !clientCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("notification service CA file contains no valid certificates")
-	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{certificate},
-		ClientCAs:    clientCAs,
-		ClientAuth:   tls.VerifyClientCertIfGiven,
 	}, nil
 }
 
@@ -1082,10 +1038,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	deliveryClient, err := newDeliveryHTTPClient(cfg)
-	if err != nil {
-		log.Fatal(err)
-	}
+	deliveryClient := newDeliveryHTTPClient(cfg)
 	mobileAuthProxy, err := newMobileAuthProxy(cfg.mobileAuthServiceURL)
 	if err != nil {
 		log.Fatal(err)
@@ -1123,8 +1076,7 @@ func main() {
 	cancelStartup()
 
 	registry := redisRegistry{client: redisClient, prefix: cfg.redisPrefix, instanceURL: strings.TrimRight(cfg.gatewayInstanceURL, "/")}
-	gateway := newGateway(postgresAuthenticator{db: db}, registry, cfg.allowedOrigins,
-		cfg.gatewayInstanceURL, cfg.notificationClientDNSName)
+	gateway := newGateway(postgresAuthenticator{db: db}, registry, cfg.allowedOrigins, cfg.gatewayInstanceURL)
 	gateway.deliveryService = deliveryClient
 	gateway.mobileAuthProxy = mobileAuthProxy
 	gateway.locationServiceProxy = locationServiceProxy

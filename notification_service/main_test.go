@@ -12,29 +12,39 @@ import (
 	"github.com/segmentio/kafka-go"
 )
 
-func TestLoadSettingsUsesMountedSecretPaths(t *testing.T) {
+func TestLoadSettingsDoesNotRequireKafkaCAFile(t *testing.T) {
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_USERNAME", "notification-service")
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD", "test-password")
-	t.Setenv("KAFKA_SSL_CA_FILE", "/unexpected/kafka-ca")
-	t.Setenv("NOTIFICATION_TLS_CERT_FILE", "/unexpected/cert")
-	t.Setenv("NOTIFICATION_TLS_KEY_FILE", "/unexpected/key")
-	t.Setenv("GATEWAY_TLS_CA_FILE", "/unexpected/gateway-ca")
-
 	value, err := loadSettings()
 	if err != nil {
 		t.Fatalf("loadSettings returned error: %v", err)
 	}
-	if value.kafkaCAFile != "/run/secrets/kafka-cert" {
-		t.Errorf("Kafka CA file = %q, want /run/secrets/kafka-cert", value.kafkaCAFile)
+	if value.kafkaEndpoint != "kafka:9092" {
+		t.Errorf("Kafka endpoint = %q, want kafka:9092", value.kafkaEndpoint)
 	}
-	if value.clientCertFile != "/run/secrets/tls-cert" {
-		t.Errorf("client certificate file = %q, want /run/secrets/tls-cert", value.clientCertFile)
+}
+
+func TestGatewayHTTPClientDoesNotVerifyServerCertificateOrPresentClientCertificate(t *testing.T) {
+	presentedCertificates := -1
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		presentedCertificates = len(r.TLS.PeerCertificates)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client := newGatewayHTTPClient()
+	defer client.CloseIdleConnections()
+
+	response, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("call gateway over TLS: %v", err)
 	}
-	if value.clientKeyFile != "/run/secrets/tls-key" {
-		t.Errorf("client key file = %q, want /run/secrets/tls-key", value.clientKeyFile)
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("response status = %d, want %d", response.StatusCode, http.StatusNoContent)
 	}
-	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
-		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
+	if presentedCertificates != 0 {
+		t.Fatalf("client certificates presented = %d, want none", presentedCertificates)
 	}
 }
 

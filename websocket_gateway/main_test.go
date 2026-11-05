@@ -13,6 +13,41 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestDeliveryHTTPClientDoesNotVerifyServerCertificateOrPresentClientCertificate(t *testing.T) {
+	presentedCertificates := -1
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		presentedCertificates = len(r.TLS.PeerCertificates)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	client := newDeliveryHTTPClient(settings{deliveryServiceURL: server.URL})
+	defer client.client.CloseIdleConnections()
+
+	status, _, err := client.CreateDelivery(context.Background(), "user-id", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatalf("call delivery service over TLS: %v", err)
+	}
+	if status != http.StatusNoContent {
+		t.Fatalf("response status = %d, want %d", status, http.StatusNoContent)
+	}
+	if presentedCertificates != 0 {
+		t.Fatalf("client certificates presented = %d, want none", presentedCertificates)
+	}
+}
+
+func TestNotificationEndpointDoesNotRequireClientCertificate(t *testing.T) {
+	gateway := newGateway(&fakeAuthenticator{}, newFakeRegistry(), nil)
+	request := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+	response := httptest.NewRecorder()
+
+	gateway.serveNotification(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusBadRequest)
+	}
+}
+
 type fakeAuthenticator struct {
 	identity   identity
 	identities map[string]identity

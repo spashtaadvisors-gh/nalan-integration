@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -29,7 +27,6 @@ type settings struct {
 	kafkaEndpoint string
 	kafkaUsername string
 	kafkaPassword string
-	kafkaCAFile   string
 	pollInterval  time.Duration
 	batchSize     int
 }
@@ -40,7 +37,6 @@ func loadSettings() (settings, error) {
 		kafkaEndpoint: envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME"),
 		kafkaPassword: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD"),
-		kafkaCAFile:   "/run/secrets/kafka-cert",
 		pollInterval:  2 * time.Second,
 		batchSize:     50,
 	}
@@ -130,14 +126,6 @@ func (publisher kafkaPublisher) Publish(ctx context.Context, event outboxEvent) 
 }
 
 func newKafkaPublisher(value settings) (*kafka.Writer, error) {
-	caPEM, err := os.ReadFile(value.kafkaCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read Kafka CA file: %w", err)
-	}
-	rootCAs := x509.NewCertPool()
-	if !rootCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("Kafka CA file contains no valid certificates")
-	}
 	mechanism, err := scram.Mechanism(scram.SHA512, value.kafkaUsername, value.kafkaPassword)
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
@@ -149,7 +137,7 @@ func newKafkaPublisher(value settings) (*kafka.Writer, error) {
 		Async:        false,
 		Transport: &kafka.Transport{
 			SASL:        mechanism,
-			TLS:         &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: rootCAs},
+			TLS:         &tls.Config{MinVersion: tls.VersionTLS12},
 			DialTimeout: 10 * time.Second,
 		},
 	}, nil

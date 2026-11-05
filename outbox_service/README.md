@@ -38,10 +38,8 @@ OUTBOX_BATCH_SIZE=50
 ```
 
 Kafka connections use SASL_SSL with SCRAM-SHA-512 and verify the broker
-certificate using the CA file mounted at `/run/secrets/kafka-cert`. The
-launcher mounts it there from `KAFKA_CA_CERTIFICATE_PATH` (default:
-`/home/settiy/kafka-broker_pubk.crt`). The outbox principal is authorized to
-write to and describe topics under the `delivery.` prefix and the
+certificate against the container's system trust roots. The outbox principal
+is authorized to write to and describe topics under the `delivery.` prefix and the
 `delivery-events` topic. Configure broker credentials and ACLs with
 `scripts/start-kafka-container.sh` and `scripts/configure-kafka-acls.sh`.
 Pre-create the event topics with `scripts/create-kafka-topics.py` before
@@ -56,5 +54,5 @@ docker build \
   outbox_service
 ```
 
-Use `scripts/start-outbox-service.sh` to run the service with the read-only
-Kafka CA mount and configured database URL.
+Use `scripts/start-outbox-service.sh` to run the service with the configured
+database URL.
