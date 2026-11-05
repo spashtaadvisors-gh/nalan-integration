@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -29,8 +28,6 @@ type settings struct {
 	listenAddress         string
 	serverCertificateFile string
 	serverKeyFile         string
-	gatewayCAFile         string
-	gatewayDNSName        string
 }
 
 func loadSettings() (settings, error) {
@@ -39,8 +36,6 @@ func loadSettings() (settings, error) {
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
 		serverCertificateFile: "/run/secrets/tls-cert",
 		serverKeyFile:         "/run/secrets/tls-key",
-		gatewayCAFile:         "/run/secrets/gateway-cert",
-		gatewayDNSName:        envOrDefault("GATEWAY_CLIENT_DNS_NAME", "websocket-gateway"),
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL": value.databaseURL,
@@ -246,11 +241,6 @@ func (service api) health(context *gin.Context) {
 
 func (service api) createDelivery(context *gin.Context) {
 	request := context.Request
-	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
-		writeError(context, http.StatusUnauthorized, "gateway client certificate is required")
-		return
-	}
-
 	customerID, err := uuid.Parse(strings.TrimSpace(request.Header.Get("X-User-Id")))
 	if err != nil {
 		writeError(context, http.StatusUnauthorized, "X-User-Id must be a valid UUID")
@@ -356,10 +346,6 @@ func (deliveryEventAudit) TableName() string { return "delivery_event_audit" }
 
 func (service api) reportMilestone(context *gin.Context) {
 	request := context.Request
-	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
-		writeError(context, http.StatusUnauthorized, "gateway client certificate is required")
-		return
-	}
 	partnerID, err := uuid.Parse(strings.TrimSpace(request.Header.Get("X-User-Id")))
 	if err != nil {
 		writeError(context, http.StatusUnauthorized, "X-User-Id must be a valid UUID")
@@ -606,28 +592,9 @@ func newServerTLSConfig(value settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load delivery service TLS certificate and key: %w", err)
 	}
-	caPEM, err := os.ReadFile(value.gatewayCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read gateway client CA file: %w", err)
-	}
-	clientCAs := x509.NewCertPool()
-	if !clientCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("gateway client CA file contains no valid certificates")
-	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{serverCertificate},
-		ClientCAs:    clientCAs,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errors.New("gateway client certificate is required")
-			}
-			if err := state.PeerCertificates[0].VerifyHostname(value.gatewayDNSName); err != nil {
-				return fmt.Errorf("gateway client certificate must identify %q: %w", value.gatewayDNSName, err)
-			}
-			return nil
-		},
 	}, nil
 }
 
@@ -675,7 +642,7 @@ func run(ctx context.Context) error {
 			log.Printf("HTTP server shutdown failed: %v", err)
 		}
 	}()
-	log.Printf("delivery API listening with gateway mTLS on %s", value.listenAddress)
+	log.Printf("delivery API listening with TLS on %s", value.listenAddress)
 	if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve delivery API: %w", err)
 	}

@@ -119,7 +119,7 @@ CREATE INDEX mobile_sessions_token_active_idx
 
 CREATE INDEX mobile_sessions_user_idx ON mobile_sessions(user_id);
 
-CREATE TABLE mobile_auth_challenges (
+CREATE TABLE IF NOT EXISTS mobile_auth_challenges (
     id VARCHAR(36) PRIMARY KEY,
     phone VARCHAR(32) NOT NULL,
     device_hash VARCHAR(64) NOT NULL,
@@ -131,16 +131,16 @@ CREATE TABLE mobile_auth_challenges (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX mobile_auth_challenges_phone_created_idx
+CREATE INDEX IF NOT EXISTS mobile_auth_challenges_phone_created_idx
     ON mobile_auth_challenges(phone, created_at DESC);
 
-CREATE INDEX mobile_auth_challenges_ip_created_idx
+CREATE INDEX IF NOT EXISTS mobile_auth_challenges_ip_created_idx
     ON mobile_auth_challenges(request_ip, created_at DESC);
 
-CREATE INDEX mobile_auth_challenges_created_idx
+CREATE INDEX IF NOT EXISTS mobile_auth_challenges_created_idx
     ON mobile_auth_challenges(created_at);
 
-CREATE INDEX mobile_auth_challenges_active_lookup_idx
+CREATE INDEX IF NOT EXISTS mobile_auth_challenges_active_lookup_idx
     ON mobile_auth_challenges(phone, device_hash, created_at DESC)
     WHERE used_at IS NULL;
 

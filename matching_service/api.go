@@ -61,10 +61,6 @@ func (service api) health(context *gin.Context) {
 
 func (service api) acceptOffer(context *gin.Context) {
 	request := context.Request
-	if request.TLS == nil || len(request.TLS.VerifiedChains) == 0 {
-		writeAPIError(context, http.StatusUnauthorized, "gateway client certificate is required")
-		return
-	}
 	request.Body = http.MaxBytesReader(context.Writer, request.Body, 1<<20)
 	decoder := json.NewDecoder(request.Body)
 	decoder.DisallowUnknownFields()

@@ -20,7 +20,6 @@ main() {
   remove_container delivery-service
   remove_container websocket-gateway
   remove_container mobile-auth-service
-  remove_container partner-service
   remove_container matching-service
 }
 

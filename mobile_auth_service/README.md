@@ -28,11 +28,13 @@ to this service over the private Docker network using HTTP.
 ## Database
 
 The service uses the current application schema from `lib/db`, including
-`users`, `profiles`, `trusted_mobile_devices`, and `mobile_sessions`. Apply
-`migrations/001_mobile_auth_challenges.sql` once before starting the service.
-The challenge table stores only an HMAC-SHA-256 of each OTP; challenges expire
-after five minutes, allow at most five verification attempts, and are deleted
-after 24 hours.
+`users`, `profiles`, `trusted_mobile_devices`, and `mobile_sessions`. The
+consolidated `sql/postgres-ddl.sql` also creates `mobile_auth_challenges` for
+new database setups. Existing databases that do not yet have that table should
+apply `migrations/001_mobile_auth_challenges.sql` once before starting the
+service. The challenge table stores only an HMAC-SHA-256 of each OTP; challenges
+expire after five minutes, allow at most five verification attempts, and are
+deleted after 24 hours.
 
 Point the service at the shared PostgreSQL database used by the mobile auth
 and delivery services.

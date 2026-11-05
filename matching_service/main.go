@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
@@ -27,11 +26,9 @@ type settings struct {
 	kafkaEndpoint         string
 	kafkaUsername         string
 	kafkaPassword         string
-	kafkaCAFile           string
 	listenAddress         string
 	serverCertificateFile string
 	serverKeyFile         string
-	gatewayCAFile         string
 	locationKey           string
 	locationTimestampKey  string
 	availabilityKey       string
@@ -46,11 +43,9 @@ func loadSettings() (settings, error) {
 		kafkaEndpoint:         envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername:         os.Getenv("KAFKA_MATCHING_SERVICE_USERNAME"),
 		kafkaPassword:         os.Getenv("KAFKA_MATCHING_SERVICE_PASSWORD"),
-		kafkaCAFile:           envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/ca.crt"),
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
 		serverCertificateFile: "/run/secrets/tls-cert",
 		serverKeyFile:         "/run/secrets/tls-key",
-		gatewayCAFile:         "/run/secrets/gateway-cert",
 		locationKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
 		locationTimestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
 		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
@@ -61,7 +56,6 @@ func loadSettings() (settings, error) {
 		"DATABASE_URL":                    value.databaseURL,
 		"KAFKA_MATCHING_SERVICE_USERNAME": value.kafkaUsername,
 		"KAFKA_MATCHING_SERVICE_PASSWORD": value.kafkaPassword,
-		"KAFKA_SSL_CA_FILE":               value.kafkaCAFile,
 	} {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
@@ -110,14 +104,6 @@ func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) 
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
 	}
-	caPEM, err := os.ReadFile(value.kafkaCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read Kafka CA file: %w", err)
-	}
-	rootCAs := x509.NewCertPool()
-	if !rootCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("Kafka CA file contains no valid certificates")
-	}
 	return kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     []string{value.kafkaEndpoint},
 		Topic:       topic,
@@ -126,7 +112,7 @@ func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) 
 		Dialer: &kafka.Dialer{
 			Timeout:       10 * time.Second,
 			SASLMechanism: mechanism,
-			TLS:           &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: rootCAs},
+			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
 		},
 	}), nil
 }
@@ -136,19 +122,9 @@ func newServerTLSConfig(value settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load matching service TLS certificate and key: %w", err)
 	}
-	caPEM, err := os.ReadFile(value.gatewayCAFile)
-	if err != nil {
-		return nil, fmt.Errorf("read gateway client CA file: %w", err)
-	}
-	clientCAs := x509.NewCertPool()
-	if !clientCAs.AppendCertsFromPEM(caPEM) {
-		return nil, errors.New("gateway client CA file contains no valid certificates")
-	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{certificate},
-		ClientCAs:    clientCAs,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
 	}, nil
 }
 
@@ -202,7 +178,7 @@ func run(ctx context.Context) error {
 	go func() { workerErrors <- service.consumeDeliveryEvents(workerCtx, deliveryReader) }()
 	serverErrors := make(chan error, 1)
 	go func() {
-		log.Printf("matching API listening with gateway mTLS on %s", value.listenAddress)
+		log.Printf("matching API listening with TLS on %s", value.listenAddress)
 		if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErrors <- fmt.Errorf("serve matching API: %w", err)
 		}

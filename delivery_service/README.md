@@ -1,12 +1,10 @@
 # Delivery service
 
 The delivery service is a Gin-based Go HTTPS API. `POST /delivery` accepts
-requests only over mutual TLS from the websocket gateway. The gateway's
-certificate must be signed by the configured client CA and identify the
-configured gateway DNS name. The service validates the requesting user and
-role headers, then inserts the delivery and its `DeliveryRequested` outbox
-event in one PostgreSQL transaction. The event payload includes `eventType` so
-consumers of `delivery-events` can route it.
+requests over TLS. The service validates the requesting user and role headers,
+then inserts the delivery and its `DeliveryRequested` outbox event in one
+PostgreSQL transaction. The event payload includes `eventType` so consumers of
+`delivery-events` can route it.
 
 Only callers with the `customer` role may create a delivery. `X-User-Id` must
 be a UUID present in `users.user_id`. Partner milestone reports require the
@@ -26,18 +24,14 @@ Optional settings:
 
 ```text
 LISTEN_ADDR=:8443
-GATEWAY_CLIENT_DNS_NAME=websocket-gateway
 ```
 
 At startup, the service loads its server certificate from
-`/run/secrets/tls-cert`, its private key from `/run/secrets/tls-key`, and the
-gateway client CA certificate from `/run/secrets/gateway-cert`. These files
-must be mounted into the container; they are not packaged in the image. The
+`/run/secrets/tls-cert` and its private key from `/run/secrets/tls-key`. These
+files must be mounted into the container; they are not packaged in the image. The
 `scripts/start-delivery-service.sh` launcher mounts the locally generated
 certificates there and accepts host paths through
-`DELIVERY_TLS_CERTIFICATE_PATH`, `DELIVERY_TLS_PRIVATE_KEY_PATH`, and
-`GATEWAY_CLIENT_CA_PATH`. The gateway client certificate's DNS subject
-alternative name must match `GATEWAY_CLIENT_DNS_NAME`.
+`DELIVERY_TLS_CERTIFICATE_PATH` and `DELIVERY_TLS_PRIVATE_KEY_PATH`.
 
 ## Request
 
@@ -56,7 +50,7 @@ response; database failures receive `500`.
 ## Partner delivery milestones
 
 `POST /delivery/{delivery_id}/milestones` accepts authenticated reports from
-the assigned partner over gateway mutual TLS:
+the assigned partner over TLS:
 
 ```http
 POST /delivery/<delivery UUID>/milestones
@@ -92,7 +86,7 @@ docker build \
 ```
 
 The container listens on port `8443`. Generate the local self-signed
-certificates with `scripts/generate-mtls-certs.sh` before using the launcher.
+certificates with `scripts/generate-tls-certs.sh` before using the launcher.
 The database tables are managed externally; the service uses GORM entities
 but does not automatically create or alter the schema.
 

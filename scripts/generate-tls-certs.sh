@@ -3,6 +3,15 @@ set -euo pipefail
 
 output_dir="${OUTPUT_DIR:-/home/settiy}"
 install_system_trust="${INSTALL_SYSTEM_TRUST:-0}"
+service_names=(
+  delivery-service
+  matching-service
+  location-service
+  notification-service
+  outbox-service
+  mobile-auth-service
+  websocket-gateway
+)
 
 mkdir -p "$output_dir"
 chmod 700 "$output_dir"
@@ -30,18 +39,11 @@ make_self_signed_cert() {
   echo "Generated ${cert_path}"
 }
 
-make_self_signed_cert "matching-service" "matching-service"
-make_self_signed_cert "delivery-service" "delivery-service"
-make_self_signed_cert "notification-service" "notification-service"
-make_self_signed_cert "websocket-gateway" "websocket-gateway"
+for service_name in "${service_names[@]}"; do
+  make_self_signed_cert "$service_name" "$service_name"
+done
 
-cp "$output_dir/websocket-gateway.crt" "$output_dir/websocket-gateway-ca.crt"
-cp "$output_dir/notification-service.crt" "$output_dir/notification-service-ca.crt"
-cp "$output_dir/matching-service.crt" "$output_dir/matching-service-ca.crt"
-cp "$output_dir/delivery-service.crt" "$output_dir/delivery-service-ca.crt"
-chmod 644 "$output_dir/websocket-gateway-ca.crt" "$output_dir/notification-service-ca.crt" "$output_dir/matching-service-ca.crt" "$output_dir/delivery-service-ca.crt"
-
-echo "Created mutual TLS assets in ${output_dir}"
+echo "Created TLS certificates in ${output_dir}"
 
 if [[ "$install_system_trust" == "1" ]]; then
   if command -v update-ca-certificates >/dev/null 2>&1; then
@@ -52,12 +54,13 @@ if [[ "$install_system_trust" == "1" ]]; then
       echo "Skipping system trust-store installation; sudo is unavailable or requires a password"
     else
       mkdir -p /usr/local/share/ca-certificates
-      for cert in "$output_dir"/websocket-gateway-ca.crt "$output_dir"/notification-service-ca.crt "$output_dir"/matching-service-ca.crt "$output_dir"/delivery-service-ca.crt; do
+      for service_name in "${service_names[@]}"; do
+        cert="$output_dir/${service_name}.crt"
         cp "$cert" "/usr/local/share/ca-certificates/$(basename "$cert")"
         chmod 644 "/usr/local/share/ca-certificates/$(basename "$cert")"
       done
       update-ca-certificates >/dev/null 2>&1 || true
-      echo "Installed service CA certificates in the system trust store"
+      echo "Installed service TLS certificates in the system trust store"
     fi
   else
     echo "Skipping system trust-store installation; update-ca-certificates is unavailable"

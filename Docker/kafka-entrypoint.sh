@@ -9,14 +9,10 @@ set -eu
 : "${KAFKA_ADMIN_SASL_PASSWORD:?KAFKA_ADMIN_SASL_PASSWORD is required}"
 : "${KAFKA_UI_SASL_USERNAME:?KAFKA_UI_SASL_USERNAME is required}"
 : "${KAFKA_UI_SASL_PASSWORD:?KAFKA_UI_SASL_PASSWORD is required}"
-: "${KAFKA_DELIVERY_SERVICE_USERNAME:?KAFKA_DELIVERY_SERVICE_USERNAME is required}"
-: "${KAFKA_DELIVERY_SERVICE_PASSWORD:?KAFKA_DELIVERY_SERVICE_PASSWORD is required}"
 : "${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME:?KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME is required}"
 : "${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}"
 : "${KAFKA_MATCHING_SERVICE_USERNAME:?KAFKA_MATCHING_SERVICE_USERNAME is required}"
 : "${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}"
-: "${KAFKA_PARTNER_SERVICE_USERNAME:?KAFKA_PARTNER_SERVICE_USERNAME is required}"
-: "${KAFKA_PARTNER_SERVICE_PASSWORD:?KAFKA_PARTNER_SERVICE_PASSWORD is required}"
 : "${KAFKA_NOTIFICATION_SERVICE_USERNAME:?KAFKA_NOTIFICATION_SERVICE_USERNAME is required}"
 : "${KAFKA_NOTIFICATION_SERVICE_PASSWORD:?KAFKA_NOTIFICATION_SERVICE_PASSWORD is required}"
 
@@ -45,21 +41,19 @@ sed -i \
   "$config_file"
 
 if [ ! -f "${log_directory}/meta.properties" ]; then
-  partner_service_scram="SCRAM-SHA-512=[name=${KAFKA_PARTNER_SERVICE_USERNAME},password=${KAFKA_PARTNER_SERVICE_PASSWORD}]"
-  delivery_service_scram="SCRAM-SHA-512=[name=${KAFKA_DELIVERY_SERVICE_USERNAME},password=${KAFKA_DELIVERY_SERVICE_PASSWORD}]"
   matching_service_scram="SCRAM-SHA-512=[name=${KAFKA_MATCHING_SERVICE_USERNAME},password=${KAFKA_MATCHING_SERVICE_PASSWORD}]"
   admin_scram="SCRAM-SHA-512=[name=${KAFKA_ADMIN_SASL_USERNAME},password=${KAFKA_ADMIN_SASL_PASSWORD}]"
   ui_scram="SCRAM-SHA-512=[name=${KAFKA_UI_SASL_USERNAME},password=${KAFKA_UI_SASL_PASSWORD}]"
   broker_scram="SCRAM-SHA-512=[name=${KAFKA_BROKER_SASL_USERNAME},password=${KAFKA_BROKER_SASL_PASSWORD}]"
+  notification_service_scram="SCRAM-SHA-512=[name=${KAFKA_NOTIFICATION_SERVICE_USERNAME},password=${KAFKA_NOTIFICATION_SERVICE_PASSWORD}]"
+  
   /opt/kafka/bin/kafka-storage.sh format \
     --standalone \
     --config "$config_file" \
     --cluster-id "$(/opt/kafka/bin/kafka-storage.sh random-uuid)" \
-    --add-scram "$partner_service_scram" \
-    --add-scram "$delivery_service_scram" \
     --add-scram "$outbox_events_service_scram" \
     --add-scram "$matching_service_scram" \
-    --add-scram "SCRAM-SHA-512=[name=${KAFKA_NOTIFICATION_SERVICE_USERNAME},password=${KAFKA_NOTIFICATION_SERVICE_PASSWORD}]" \
+    --add-scram "$notification_service_scram" \
     --add-scram "$ui_scram" \
     --add-scram "$admin_scram" \
     --add-scram "$broker_scram"

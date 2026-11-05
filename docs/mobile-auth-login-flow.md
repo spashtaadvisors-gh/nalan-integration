@@ -119,12 +119,14 @@ When a token expires, the app should start phone verification again.
 
 ## Service and SMS configuration
 
-The service lives in `mobile_auth_service/`. Apply
-`mobile_auth_service/migrations/001_mobile_auth_challenges.sql` before
-deployment. In production, configure `SMS_PROVIDER_URL`,
-`SMS_PROVIDER_BEARER_TOKEN`, and a secret `OTP_PEPPER` of at least 32
-characters. The SMS endpoint must use HTTPS and accept a JSON body containing
-`phone` and `code`.
+The service lives in `mobile_auth_service/`. The consolidated
+`sql/postgres-ddl.sql` includes the mobile authentication challenge table for
+new database setups; apply
+`mobile_auth_service/migrations/001_mobile_auth_challenges.sql` to existing
+databases that do not yet have the table. In production, configure
+`SMS_PROVIDER_URL`, `SMS_PROVIDER_BEARER_TOKEN`, and a secret `OTP_PEPPER` of
+at least 32 characters. The SMS endpoint must use HTTPS and accept a JSON body
+containing `phone` and `code`.
 
 Requests need HTTPS to the public gateway. Never expose OTPs, installation
 secrets, or bearer tokens in logs; do not put bearer tokens in WebSocket URLs.

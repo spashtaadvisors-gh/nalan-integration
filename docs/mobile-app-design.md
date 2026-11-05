@@ -253,7 +253,7 @@ entries are pruned on lookup. Override the key prefix with
 The Notification Service consumes `delivery-events`, looks up each recipient's
 live connection IDs in the Redis user index, and reads each connection's
 `gateway_url` to call the owning gateway instance. Offer and delivery
-notifications are posted to `/offers` or `/delivery` using mutual TLS. The
+notifications are posted to `/offers` or `/delivery` over TLS. The
 gateway verifies that the connection ID still belongs to the requested user
 before writing the event to the socket. Events carry `delivery_partner_id` and
 `customer_id` so notification routing does not require a PostgreSQL lookup.
@@ -323,7 +323,7 @@ idempotent because Kafka delivery is at least once.
 
 ## PostgreSQL data model
 
-The authoritative schema is [postgres-ddl.sql](../Docker/postgres-ddl.sql).
+The authoritative schema is [postgres-ddl.sql](../sql/postgres-ddl.sql).
 Use these DDL tables and relationships; live partner GPS positions are stored
 in Redis GEO and are not a PostgreSQL table in this schema.
 

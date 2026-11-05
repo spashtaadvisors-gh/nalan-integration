@@ -60,7 +60,6 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
 	t.Setenv("TLS_CERT_FILE", "/unexpected/cert")
 	t.Setenv("TLS_KEY_FILE", "/unexpected/key")
-	t.Setenv("TLS_CLIENT_CA_FILE", "/unexpected/gateway-ca")
 
 	value, err := loadSettings()
 	if err != nil {
@@ -71,9 +70,6 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	}
 	if value.serverKeyFile != "/run/secrets/tls-key" {
 		t.Errorf("server key file = %q, want /run/secrets/tls-key", value.serverKeyFile)
-	}
-	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
-		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
 	}
 }
 
@@ -151,7 +147,7 @@ func TestDeliveryRequestedPayloadIncludesEventType(t *testing.T) {
 	}
 }
 
-func TestServerTLSRequiresGatewayClientCertificateIdentity(t *testing.T) {
+func TestServerTLSDoesNotRequireClientCertificate(t *testing.T) {
 	now := time.Now()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -182,45 +178,21 @@ func TestServerTLSRequiresGatewayClientCertificateIdentity(t *testing.T) {
 	}
 	serverCertificate := issueTestCertificate(t, serverTemplate, caCertificate, &serverKey.PublicKey, caKey)
 
-	clientKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate gateway key: %v", err)
-	}
-	clientTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(3),
-		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.Add(time.Hour),
-		DNSNames:     []string{"websocket-gateway"},
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-	clientCertificate := issueTestCertificate(t, clientTemplate, caCertificate, &clientKey.PublicKey, caKey)
-
 	directory := t.TempDir()
 	certificatePath := filepath.Join(directory, "delivery.crt")
 	keyPath := filepath.Join(directory, "delivery.key")
-	caPath := filepath.Join(directory, "gateway-ca.crt")
 	writeTestCertificate(t, certificatePath, serverCertificate)
 	writeTestKey(t, keyPath, serverKey)
-	writeTestCertificate(t, caPath, caCertificate)
 
 	config, err := newServerTLSConfig(settings{
 		serverCertificateFile: certificatePath,
 		serverKeyFile:         keyPath,
-		gatewayCAFile:         caPath,
-		gatewayDNSName:        "websocket-gateway",
 	})
 	if err != nil {
 		t.Fatalf("create server TLS config: %v", err)
 	}
-	if config.ClientAuth != tls.RequireAndVerifyClientCert {
-		t.Fatalf("client auth = %v, want RequireAndVerifyClientCert", config.ClientAuth)
-	}
-	if err := config.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{clientCertificate}}); err != nil {
-		t.Fatalf("valid gateway identity rejected: %v", err)
-	}
-	if err := config.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{serverCertificate}}); err == nil {
-		t.Fatal("certificate with the wrong DNS identity was accepted")
+	if config.ClientAuth != tls.NoClientCert {
+		t.Fatalf("client auth = %v, want NoClientCert", config.ClientAuth)
 	}
 }
 
@@ -263,7 +235,6 @@ func writeTestKey(t *testing.T, path string, key *ecdsa.PrivateKey) {
 func TestCreateDeliveryRejectsNonCustomerBeforeDatabase(t *testing.T) {
 	service := api{}
 	request := httptest.NewRequest(http.MethodPost, "/delivery", strings.NewReader(validRequestBody))
-	request.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}
 	request.Header.Set("X-User-Id", uuid.NewString())
 	request.Header.Set("X-User-Roles", "delivery_partner")
 	response := httptest.NewRecorder()
@@ -338,7 +309,6 @@ func TestCreateDeliveryWritesDeliveryAndOutboxInOneTransaction(t *testing.T) {
 	mock.ExpectClose()
 
 	request := httptest.NewRequest(http.MethodPost, "/delivery", strings.NewReader(validRequestBody))
-	request.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}
 	request.Header.Set("X-User-Id", customerID.String())
 	request.Header.Set("X-User-Roles", "customer")
 	response := httptest.NewRecorder()
@@ -400,7 +370,6 @@ func TestPartnerMilestoneUpdatesDeliveryAndWritesOutboxAtomically(t *testing.T) 
 	request := httptest.NewRequest(http.MethodPost,
 		"/delivery/"+deliveryID.String()+"/milestones",
 		strings.NewReader(`{"eventType":"ItemDelivered"}`))
-	request.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}
 	request.Header.Set("X-User-Id", partnerID.String())
 	request.Header.Set("X-User-Roles", "delivery_partner")
 	response := httptest.NewRecorder()
@@ -421,7 +390,6 @@ func TestPartnerMilestoneRequiresPartnerRole(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost,
 		"/delivery/"+uuid.NewString()+"/milestones",
 		strings.NewReader(`{"eventType":"ItemPickedUp"}`))
-	request.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}
 	request.Header.Set("X-User-Id", uuid.NewString())
 	request.Header.Set("X-User-Roles", "customer")
 	response := httptest.NewRecorder()

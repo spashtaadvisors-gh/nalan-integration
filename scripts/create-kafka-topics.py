@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create the Kafka topics used by the services and mobile app."""
+"""Create the Kafka topics used by the services."""
 
 from __future__ import annotations
 
@@ -14,19 +14,14 @@ from aiokafka.errors import TopicAlreadyExistsError
 
 
 TOPICS: tuple[str, ...] = (
-    "delivery.requested.v1",
-    "delivery.matching.requested.v1",
-    "delivery.offer.created.v1",
-    "delivery.partner_notifications.v1",
-    "partner.location.v1",
     "delivery-events",
-    "partner-status",
-    "payment-events",
+    "partner.location.v1",
 )
+
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Create the mobile app Kafka topics if they do not exist."
+        description="Create the service Kafka topics if they do not exist."
     )
     parser.add_argument(
         "--bootstrap-server",
@@ -68,7 +63,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--ssl-cafile",
-        default=os.getenv("KAFKA_SSL_CAFILE", os.getenv("KAFKA_SSL_CA_FILE")),
+        default=os.getenv("KAFKA_SSL_CA_FILE"),
         help="CA certificate file for SSL connections (default: KAFKA_SSL_CAFILE or KAFKA_SSL_CA_FILE)",
     )
     hostname_verification = parser.add_mutually_exclusive_group()

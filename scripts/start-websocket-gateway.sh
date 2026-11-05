@@ -8,10 +8,17 @@ container_name=websocket-gateway
 image=websocket-gateway:latest
 network=routerunner-net
 database_host=${DATABASE_HOST:-host.docker.internal}
-server_certificate_path=${WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH:-/etc/routerunner/tls/websocket-gateway.crt}
-server_private_key_path=${WEBSOCKET_GATEWAY_TLS_PRIVATE_KEY_PATH:-/etc/routerunner/tls/websocket-gateway.key}
+server_certificate_path=${WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH:-/home/settiy/websocket-gateway.crt}
+server_private_key_path=${WEBSOCKET_GATEWAY_TLS_PRIVATE_KEY_PATH:-/home/settiy/websocket-gateway.key}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
+
+for secret_path in "$server_certificate_path" "$server_private_key_path"; do
+  if [[ ! -f "$secret_path" ]]; then
+    printf 'ERROR: Required file not found: %s\n' "$secret_path" >&2
+    exit 1
+  fi
+done
 
 database_url="$DATABASE_URL"
 case "$database_url" in
@@ -25,6 +32,7 @@ docker container rm --force "$container_name" >/dev/null 2>&1 || true
 docker run --detach \
   --name "$container_name" \
   --hostname websocket-gateway \
+  --user "$(id -u):$(id -g)" \
   --network "$network" \
   --add-host "host.docker.internal:host-gateway" \
   --restart unless-stopped \
@@ -32,11 +40,11 @@ docker run --detach \
   --env "DATABASE_URL=${database_url}" \
   --env "REDIS_URL=${REDIS_URL:-redis://redis:6379/0}" \
   --env "LISTEN_ADDR=:8443" \
-  --env "TLS_CERT_FILE=${server_certificate_path}" \
-  --env "TLS_KEY_FILE=${server_private_key_path}" \
-  --env "NOTIFICATION_CLIENT_DNS_NAME=${NOTIFICATION_CLIENT_DNS_NAME:-notification-service}" \
+  --mount "type=bind,source=${server_certificate_path},target=/run/secrets/tls-cert,readonly" \
+  --mount "type=bind,source=${server_private_key_path},target=/run/secrets/tls-key,readonly" \
+  --env "TLS_CERT_FILE=/run/secrets/tls-cert" \
+  --env "TLS_KEY_FILE=/run/secrets/tls-key" \
   --env "DELIVERY_SERVICE_URL=${DELIVERY_SERVICE_URL:-https://delivery-service:8443}" \
-  --env "DELIVERY_SERVICE_CA_FILE=${DELIVERY_SERVICE_CA_FILE:-/usr/local/share/ca-certificates/delivery-service-ca.crt}" \
   --env "MOBILE_AUTH_SERVICE_URL=${MOBILE_AUTH_SERVICE_URL:-http://mobile-auth-service:8080}" \
   --env "LOCATION_SERVICE_URL=${LOCATION_SERVICE_URL:-http://location-service:8081}" \
   --env "GATEWAY_INSTANCE_URL=${GATEWAY_INSTANCE_URL:-https://websocket-gateway:8443}" \
