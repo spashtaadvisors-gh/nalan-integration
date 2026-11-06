@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,7 +34,8 @@ import (
 const (
 	defaultListenAddress   = ":8443"
 	defaultRedisPrefix     = "routerunner:ws"
-	defaultDeliveryURL     = "https://delivery-service:8443"
+	defaultDeliveryMTLSURL = "https://delivery-service:8443"
+	defaultDeliveryHTTPURL = "http://delivery-service:8080"
 	defaultMobileAuthURL   = "http://mobile-auth-service:8080"
 	defaultLocationURL     = "http://location-service:8081"
 	connectionTTL          = 90 * time.Second
@@ -43,32 +47,66 @@ const (
 )
 
 type settings struct {
-	listenAddress        string
-	databaseURL          string
-	redisURL             string
-	redisPrefix          string
-	certFile             string
-	keyFile              string
-	gatewayInstanceURL   string
-	deliveryServiceURL   string
-	mobileAuthServiceURL string
-	locationServiceURL   string
-	allowedOrigins       map[string]struct{}
+	listenAddress             string
+	databaseURL               string
+	redisURL                  string
+	redisPrefix               string
+	certFile                  string
+	keyFile                   string
+	notificationCAFile        string
+	notificationClientDNSName string
+	internalMTLSEnabled       bool
+	notificationServiceToken  string
+	deliveryServiceToken      string
+	gatewayInstanceURL        string
+	deliveryServiceURL        string
+	deliveryServiceCAFile     string
+	mobileAuthServiceURL      string
+	locationServiceURL        string
+	allowedOrigins            map[string]struct{}
+	authOffLocalMode          bool
+	localTestUserID           string
 }
 
 func loadSettings() (settings, error) {
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", !authOffLocalMode)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && internalMTLSEnabled {
+		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
+	}
+	defaultDeliveryURL := defaultDeliveryMTLSURL
+	if !internalMTLSEnabled {
+		defaultDeliveryURL = defaultDeliveryHTTPURL
+	}
 	cfg := settings{
-		listenAddress:        envOrDefault("LISTEN_ADDR", defaultListenAddress),
-		databaseURL:          strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		redisURL:             strings.TrimSpace(os.Getenv("REDIS_URL")),
-		redisPrefix:          envOrDefault("REDIS_CONNECTION_PREFIX", defaultRedisPrefix),
-		certFile:             strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
-		keyFile:              strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
-		gatewayInstanceURL:   strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
-		deliveryServiceURL:   envOrDefault("DELIVERY_SERVICE_URL", defaultDeliveryURL),
-		mobileAuthServiceURL: envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
-		locationServiceURL:   envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
-		allowedOrigins:       make(map[string]struct{}),
+		listenAddress:             envOrDefault("LISTEN_ADDR", defaultListenAddress),
+		databaseURL:               strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		redisURL:                  strings.TrimSpace(os.Getenv("REDIS_URL")),
+		redisPrefix:               envOrDefault("REDIS_CONNECTION_PREFIX", defaultRedisPrefix),
+		certFile:                  strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
+		keyFile:                   strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
+		notificationCAFile:        envOrDefault("NOTIFICATION_SERVICE_CA_FILE", "/run/secrets/notification-service-ca.crt"),
+		notificationClientDNSName: envOrDefault("NOTIFICATION_CLIENT_DNS_NAME", "notification-service"),
+		internalMTLSEnabled:       internalMTLSEnabled,
+		notificationServiceToken:  strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
+		deliveryServiceToken:      strings.TrimSpace(os.Getenv("GATEWAY_DELIVERY_TOKEN")),
+		gatewayInstanceURL:        strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
+		deliveryServiceURL:        envOrDefault("DELIVERY_SERVICE_URL", defaultDeliveryURL),
+		deliveryServiceCAFile:     envOrDefault("DELIVERY_SERVICE_CA_FILE", "/run/secrets/delivery-service-ca.crt"),
+		mobileAuthServiceURL:      envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
+		locationServiceURL:        envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
+		allowedOrigins:            make(map[string]struct{}),
+		authOffLocalMode:          authOffLocalMode,
+		localTestUserID:           strings.TrimSpace(os.Getenv("LOCAL_TEST_USER_ID")),
 	}
 	for name, value := range map[string]string{
 		"DATABASE_URL":         cfg.databaseURL,
@@ -84,6 +122,18 @@ func loadSettings() (settings, error) {
 	if (cfg.certFile == "") != (cfg.keyFile == "") {
 		return settings{}, errors.New("TLS_CERT_FILE and TLS_KEY_FILE must be configured together")
 	}
+	if cfg.authOffLocalMode {
+		if _, err := uuid.Parse(cfg.localTestUserID); err != nil {
+			return settings{}, errors.New("LOCAL_TEST_USER_ID must be a UUID when AUTH_OFF_LOCAL_MODE is true")
+		}
+	} else if !cfg.internalMTLSEnabled {
+		if cfg.notificationServiceToken == "" {
+			return settings{}, errors.New("NOTIFICATION_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+		}
+		if cfg.deliveryServiceToken == "" {
+			return settings{}, errors.New("GATEWAY_DELIVERY_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+		}
+	}
 	instanceURL, err := url.Parse(cfg.gatewayInstanceURL)
 	if err != nil || instanceURL.Scheme != "https" || instanceURL.Host == "" ||
 		instanceURL.User != nil || instanceURL.RawQuery != "" || instanceURL.Fragment != "" ||
@@ -91,10 +141,14 @@ func loadSettings() (settings, error) {
 		return settings{}, errors.New("GATEWAY_INSTANCE_URL must be an HTTPS origin without a path, query, or fragment")
 	}
 	deliveryURL, err := url.Parse(cfg.deliveryServiceURL)
-	if err != nil || deliveryURL.Scheme != "https" || deliveryURL.Host == "" ||
+	expectedDeliveryScheme := "https"
+	if !cfg.internalMTLSEnabled {
+		expectedDeliveryScheme = "http"
+	}
+	if err != nil || deliveryURL.Scheme != expectedDeliveryScheme || deliveryURL.Host == "" ||
 		deliveryURL.User != nil || deliveryURL.RawQuery != "" || deliveryURL.Fragment != "" ||
 		(deliveryURL.Path != "" && deliveryURL.Path != "/" && deliveryURL.Path != "/delivery") {
-		return settings{}, errors.New("DELIVERY_SERVICE_URL must be an HTTPS origin or /delivery endpoint without a query or fragment")
+		return settings{}, fmt.Errorf("DELIVERY_SERVICE_URL must be an %s origin or /delivery endpoint without a query or fragment", strings.ToUpper(expectedDeliveryScheme))
 	}
 	deliveryURL.Path = "/delivery"
 	cfg.deliveryServiceURL = deliveryURL.String()
@@ -118,6 +172,18 @@ func loadSettings() (settings, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return value, nil
 }
 
 func envOrDefault(name, fallback string) string {
@@ -265,25 +331,43 @@ func newLocationServiceProxy(serviceURL string) (http.Handler, error) {
 }
 
 type deliveryHTTPClient struct {
-	endpoint string
-	client   *http.Client
+	endpoint     string
+	client       *http.Client
+	serviceToken string
 }
 
-func newDeliveryHTTPClient(cfg settings) *deliveryHTTPClient {
+func newDeliveryHTTPClient(cfg settings) (*deliveryHTTPClient, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if cfg.internalMTLSEnabled {
+		certificate, err := tls.LoadX509KeyPair(cfg.certFile, cfg.keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load gateway certificate for delivery service: %w", err)
+		}
+		caPEM, err := os.ReadFile(cfg.deliveryServiceCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read delivery service CA file: %w", err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(caPEM) {
+			return nil, errors.New("delivery service CA file contains no valid certificates")
+		}
+		transport.TLSClientConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}, RootCAs: roots,
+		}
+	} else if !cfg.authOffLocalMode && strings.TrimSpace(cfg.deliveryServiceToken) == "" {
+		return nil, errors.New("GATEWAY_DELIVERY_TOKEN is required when internal mTLS is disabled")
+	}
 	return &deliveryHTTPClient{
-		endpoint: cfg.deliveryServiceURL,
+		endpoint:     cfg.deliveryServiceURL,
+		serviceToken: cfg.deliveryServiceToken,
 		client: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{
-				MinVersion: tls.VersionTLS12,
-				// TLS encrypts delivery calls without authenticating the delivery server.
-				InsecureSkipVerify: true,
-			}},
+			Timeout:   10 * time.Second,
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		},
-	}
+	}, nil
 }
 
 func (c *deliveryHTTPClient) CreateDelivery(ctx context.Context, userID string, payload json.RawMessage) (int, []byte, error) {
@@ -316,6 +400,9 @@ func (c *deliveryHTTPClient) post(
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-User-Id", userID)
 	request.Header.Set("X-User-Roles", role)
+	if c.serviceToken != "" {
+		request.Header.Set("Authorization", "Bearer "+c.serviceToken)
+	}
 	response, err := c.client.Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("call delivery service: %w", err)
@@ -531,29 +618,39 @@ func (r redisRegistry) find(ctx context.Context, indexKey string) ([]connectionR
 }
 
 type gateway struct {
-	authenticator        sessionAuthenticator
-	registry             connectionRegistry
-	origins              map[string]struct{}
-	instanceURL          string
-	deliveryService      deliveryServiceCaller
-	mobileAuthProxy      http.Handler
-	locationServiceProxy http.Handler
-	mu                   sync.Mutex
-	writeMu              sync.Mutex
-	connections          map[string]*websocket.Conn
+	authenticator             sessionAuthenticator
+	registry                  connectionRegistry
+	origins                   map[string]struct{}
+	instanceURL               string
+	notificationClientDNSName string
+	requireNotificationMTLS   bool
+	notificationServiceToken  string
+	authOffLocalMode          bool
+	localTestUserID           string
+	deliveryService           deliveryServiceCaller
+	mobileAuthProxy           http.Handler
+	locationServiceProxy      http.Handler
+	mu                        sync.Mutex
+	writeMu                   sync.Mutex
+	connections               map[string]*websocket.Conn
 }
 
 func newGateway(auth sessionAuthenticator, registry connectionRegistry, origins map[string]struct{}, instanceURL ...string) *gateway {
 	gatewayURL := ""
+	clientDNSName := "notification-service"
 	if len(instanceURL) > 0 {
 		gatewayURL = strings.TrimRight(instanceURL[0], "/")
 	}
+	if len(instanceURL) > 1 && strings.TrimSpace(instanceURL[1]) != "" {
+		clientDNSName = strings.TrimSpace(instanceURL[1])
+	}
 	return &gateway{
-		authenticator: auth,
-		registry:      registry,
-		origins:       origins,
-		instanceURL:   gatewayURL,
-		connections:   make(map[string]*websocket.Conn),
+		authenticator:             auth,
+		registry:                  registry,
+		origins:                   origins,
+		instanceURL:               gatewayURL,
+		notificationClientDNSName: clientDNSName,
+		connections:               make(map[string]*websocket.Conn),
 	}
 }
 
@@ -604,6 +701,24 @@ type notificationRequest struct {
 }
 
 func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
+	if g.authOffLocalMode {
+		// The unauthenticated callback is available only in the local test mode.
+	} else if g.requireNotificationMTLS {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			http.Error(w, "verified notification service certificate required", http.StatusUnauthorized)
+			return
+		}
+		if g.notificationClientDNSName != "" {
+			if err := r.TLS.PeerCertificates[0].VerifyHostname(g.notificationClientDNSName); err != nil {
+				http.Error(w, "notification service certificate identity is invalid", http.StatusUnauthorized)
+				return
+			}
+		}
+	} else if !hasBearerToken(r.Header.Get("Authorization"), g.notificationServiceToken) {
+		http.Error(w, "notification service authentication required", http.StatusUnauthorized)
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var request notificationRequest
 	decoder := json.NewDecoder(r.Body)
@@ -666,23 +781,41 @@ func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
-	token, ok := bearerToken(r.Header.Get("Authorization"))
-	if !ok {
-		http.Error(w, "bearer token required", http.StatusUnauthorized)
-		return
+func hasBearerToken(header, expected string) bool {
+	const prefix = "Bearer "
+	if expected == "" || !strings.HasPrefix(header, prefix) {
+		return false
 	}
-	authCtx, cancelAuth := context.WithTimeout(r.Context(), 3*time.Second)
-	identity, err := g.authenticator.Authenticate(authCtx, token)
-	cancelAuth()
-	if err != nil {
-		if !errors.Is(err, errInvalidToken) {
-			log.Printf("authenticate websocket connection: %v", err)
-			http.Error(w, "authentication service unavailable", http.StatusServiceUnavailable)
+	provided := strings.TrimSpace(strings.TrimPrefix(header, prefix))
+	return len(provided) == len(expected) &&
+		subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+}
+
+func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
+	var currentIdentity identity
+	if g.authOffLocalMode {
+		currentIdentity = identity{
+			UserID: g.localTestUserID, DeviceSessionID: "local-test-session",
+		}
+	} else {
+		token, ok := bearerToken(r.Header.Get("Authorization"))
+		if !ok {
+			http.Error(w, "bearer token required", http.StatusUnauthorized)
 			return
 		}
-		http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
-		return
+		authCtx, cancelAuth := context.WithTimeout(r.Context(), 3*time.Second)
+		var err error
+		currentIdentity, err = g.authenticator.Authenticate(authCtx, token)
+		cancelAuth()
+		if err != nil {
+			if !errors.Is(err, errInvalidToken) {
+				log.Printf("authenticate websocket connection: %v", err)
+				http.Error(w, "authentication service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			http.Error(w, "invalid or expired access token", http.StatusUnauthorized)
+			return
+		}
 	}
 
 	upgrader := websocket.Upgrader{
@@ -704,7 +837,7 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	record := connectionRecord{
-		ConnectionID: uuid.NewString(), UserID: identity.UserID, DeviceSessionID: identity.DeviceSessionID,
+		ConnectionID: uuid.NewString(), UserID: currentIdentity.UserID, DeviceSessionID: currentIdentity.DeviceSessionID,
 		GatewayURL:  g.instanceURL,
 		ConnectedAt: now, LastSeenAt: now,
 	}
@@ -740,15 +873,17 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		}
 		refreshCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if err := g.authenticator.ValidateSession(refreshCtx, identity); err != nil {
-			if errors.Is(err, errInvalidToken) {
-				_ = socket.WriteControl(websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "mobile session revoked or expired"),
-					time.Now().Add(time.Second))
-				return err
+		if !g.authOffLocalMode {
+			if err := g.authenticator.ValidateSession(refreshCtx, currentIdentity); err != nil {
+				if errors.Is(err, errInvalidToken) {
+					_ = socket.WriteControl(websocket.CloseMessage,
+						websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "mobile session revoked or expired"),
+						time.Now().Add(time.Second))
+					return err
+				}
+				log.Printf("revalidate mobile session for connection %s: %v", record.ConnectionID, err)
+				return fmt.Errorf("revalidate mobile session: %w", err)
 			}
-			log.Printf("revalidate mobile session for connection %s: %v", record.ConnectionID, err)
-			return fmt.Errorf("revalidate mobile session: %w", err)
 		}
 		if err := g.registry.Refresh(refreshCtx, record, connectionTTL); err != nil {
 			log.Printf("refresh websocket connection %s in Redis: %v", record.ConnectionID, err)
@@ -1021,9 +1156,26 @@ func notificationTLSConfig(cfg settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load gateway TLS certificate and key: %w", err)
 	}
+	if !cfg.internalMTLSEnabled {
+		return &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{certificate},
+			ClientAuth:   tls.NoClientCert,
+		}, nil
+	}
+	caPEM, err := os.ReadFile(cfg.notificationCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read notification service CA file: %w", err)
+	}
+	clientCAs := x509.NewCertPool()
+	if !clientCAs.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("notification service CA file contains no valid certificates")
+	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{certificate},
+		ClientCAs:    clientCAs,
+		ClientAuth:   tls.VerifyClientCertIfGiven,
 	}, nil
 }
 
@@ -1038,7 +1190,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	deliveryClient := newDeliveryHTTPClient(cfg)
+	deliveryClient, err := newDeliveryHTTPClient(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
 	mobileAuthProxy, err := newMobileAuthProxy(cfg.mobileAuthServiceURL)
 	if err != nil {
 		log.Fatal(err)
@@ -1076,7 +1231,12 @@ func main() {
 	cancelStartup()
 
 	registry := redisRegistry{client: redisClient, prefix: cfg.redisPrefix, instanceURL: strings.TrimRight(cfg.gatewayInstanceURL, "/")}
-	gateway := newGateway(postgresAuthenticator{db: db}, registry, cfg.allowedOrigins, cfg.gatewayInstanceURL)
+	gateway := newGateway(postgresAuthenticator{db: db}, registry, cfg.allowedOrigins,
+		cfg.gatewayInstanceURL, cfg.notificationClientDNSName)
+	gateway.requireNotificationMTLS = cfg.internalMTLSEnabled
+	gateway.notificationServiceToken = cfg.notificationServiceToken
+	gateway.authOffLocalMode = cfg.authOffLocalMode
+	gateway.localTestUserID = cfg.localTestUserID
 	gateway.deliveryService = deliveryClient
 	gateway.mobileAuthProxy = mobileAuthProxy
 	gateway.locationServiceProxy = locationServiceProxy

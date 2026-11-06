@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,36 +29,61 @@ type settings struct {
 	kafkaEndpoint         string
 	kafkaUsername         string
 	kafkaPassword         string
+	kafkaCAFile           string
 	listenAddress         string
 	serverCertificateFile string
 	serverKeyFile         string
+	gatewayCAFile         string
 	locationKey           string
 	locationTimestampKey  string
 	availabilityKey       string
 	locationMaxAge        time.Duration
 	offerTTL              time.Duration
+	internalMTLSEnabled   bool
+	matchingServiceToken  string
+	authOffLocalMode      bool
 }
 
 func loadSettings() (settings, error) {
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", !authOffLocalMode)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && internalMTLSEnabled {
+		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
+	}
 	value := settings{
 		databaseURL:           os.Getenv("DATABASE_URL"),
 		redisURL:              envOrDefault("REDIS_URL", "redis://redis:6379/0"),
 		kafkaEndpoint:         envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername:         os.Getenv("KAFKA_MATCHING_SERVICE_USERNAME"),
 		kafkaPassword:         os.Getenv("KAFKA_MATCHING_SERVICE_PASSWORD"),
+		kafkaCAFile:           envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/ca.crt"),
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
 		serverCertificateFile: "/run/secrets/tls-cert",
 		serverKeyFile:         "/run/secrets/tls-key",
+		gatewayCAFile:         "/run/secrets/gateway-cert",
 		locationKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
 		locationTimestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
 		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
 		locationMaxAge:        2 * time.Minute,
 		offerTTL:              60 * time.Second,
+		internalMTLSEnabled:   internalMTLSEnabled,
+		matchingServiceToken:  strings.TrimSpace(os.Getenv("MATCHING_SERVICE_TOKEN")),
+		authOffLocalMode:      authOffLocalMode,
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL":                    value.databaseURL,
 		"KAFKA_MATCHING_SERVICE_USERNAME": value.kafkaUsername,
 		"KAFKA_MATCHING_SERVICE_PASSWORD": value.kafkaPassword,
+		"KAFKA_SSL_CA_FILE":               value.kafkaCAFile,
 	} {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
@@ -75,6 +103,9 @@ func loadSettings() (settings, error) {
 		}
 		value.offerTTL = duration
 	}
+	if !value.internalMTLSEnabled && !value.authOffLocalMode && value.matchingServiceToken == "" {
+		return settings{}, errors.New("MATCHING_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+	}
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
 		return settings{}, fmt.Errorf("parse REDIS_URL: %w", err)
 	}
@@ -86,6 +117,18 @@ func envOrDefault(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return value, nil
 }
 
 func normalizeDatabaseURL(databaseURL string) string {
@@ -104,6 +147,14 @@ func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) 
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
 	}
+	caPEM, err := os.ReadFile(value.kafkaCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read Kafka CA file: %w", err)
+	}
+	rootCAs := x509.NewCertPool()
+	if !rootCAs.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("Kafka CA file contains no valid certificates")
+	}
 	return kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     []string{value.kafkaEndpoint},
 		Topic:       topic,
@@ -112,7 +163,7 @@ func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) 
 		Dialer: &kafka.Dialer{
 			Timeout:       10 * time.Second,
 			SASLMechanism: mechanism,
-			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
+			TLS:           &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: rootCAs},
 		},
 	}), nil
 }
@@ -122,9 +173,19 @@ func newServerTLSConfig(value settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load matching service TLS certificate and key: %w", err)
 	}
+	caPEM, err := os.ReadFile(value.gatewayCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read gateway client CA file: %w", err)
+	}
+	clientCAs := x509.NewCertPool()
+	if !clientCAs.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("gateway client CA file contains no valid certificates")
+	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{certificate},
+		ClientCAs:    clientCAs,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
 	}, nil
 }
 
@@ -158,14 +219,22 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer deliveryReader.Close()
-	tlsConfig, err := newServerTLSConfig(value)
-	if err != nil {
-		return err
+	var tlsConfig *tls.Config
+	if value.internalMTLSEnabled {
+		tlsConfig, err = newServerTLSConfig(value)
+		if err != nil {
+			return err
+		}
 	}
 	service := matchingService{db: database, redis: redisClient, config: value}
 	server := &http.Server{
-		Addr:              value.listenAddress,
-		Handler:           newRouter(api{db: database}),
+		Addr: value.listenAddress,
+		Handler: newRouter(api{
+			db:                  database,
+			disableInternalMTLS: !value.internalMTLSEnabled,
+			serviceToken:        value.matchingServiceToken,
+			authOffLocalMode:    value.authOffLocalMode,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -178,9 +247,16 @@ func run(ctx context.Context) error {
 	go func() { workerErrors <- service.consumeDeliveryEvents(workerCtx, deliveryReader) }()
 	serverErrors := make(chan error, 1)
 	go func() {
-		log.Printf("matching API listening with TLS on %s", value.listenAddress)
-		if err := server.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErrors <- fmt.Errorf("serve matching API: %w", err)
+		var serveErr error
+		if value.internalMTLSEnabled {
+			log.Printf("matching API listening with gateway mTLS on %s", value.listenAddress)
+			serveErr = server.ListenAndServeTLS("", "")
+		} else {
+			log.Printf("matching API listening over private Docker HTTP on %s", value.listenAddress)
+			serveErr = server.ListenAndServe()
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			serverErrors <- fmt.Errorf("serve matching API: %w", serveErr)
 		}
 	}()
 

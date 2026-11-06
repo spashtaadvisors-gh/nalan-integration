@@ -5,8 +5,20 @@ container_name=mobile-auth-service
 image=mobile-auth-service:latest
 network=routerunner-net
 database_host=${DATABASE_HOST:-host.docker.internal}
+auth_off_local_mode=${AUTH_OFF_LOCAL_MODE:-false}
+app_env=${APP_ENV:-development}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
+if [[ "$auth_off_local_mode" == "true" ]]; then
+  if [[ "$app_env" != "development" ]]; then
+    printf 'ERROR: AUTH_OFF_LOCAL_MODE requires APP_ENV=development\n' >&2
+    exit 1
+  fi
+  : "${LOCAL_TEST_USER_ID:?LOCAL_TEST_USER_ID is required unless AUTH_OFF_LOCAL_MODE=false}"
+elif [[ "$auth_off_local_mode" != "false" ]]; then
+  printf 'ERROR: AUTH_OFF_LOCAL_MODE must be true or false\n' >&2
+  exit 1
+fi
 
 database_url="$DATABASE_URL"
 case "$database_url" in
@@ -29,7 +41,9 @@ docker run --detach \
   --restart unless-stopped \
   --env "DATABASE_URL=${database_url}" \
   --env "LISTEN_ADDR=:8080" \
-  --env "APP_ENV=${APP_ENV:-production}" \
+  --env "APP_ENV=${app_env}" \
+  --env "AUTH_OFF_LOCAL_MODE=${auth_off_local_mode}" \
+  --env "LOCAL_TEST_USER_ID=${LOCAL_TEST_USER_ID:-}" \
   --env "MOBILE_SESSION_TTL=${MOBILE_SESSION_TTL:-720h}" \
   --env "OTP_PEPPER=${OTP_PEPPER:-}" \
   --env "SMS_PROVIDER_URL=${SMS_PROVIDER_URL:-}" \

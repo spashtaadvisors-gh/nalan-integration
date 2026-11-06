@@ -12,5 +12,5 @@ RUN apk add --no-cache ca-certificates && addgroup -S app && adduser -S -G app a
 
 COPY --from=builder /delivery-service /usr/local/bin/delivery-service
 USER app
-EXPOSE 8443
+EXPOSE 8080 8443
 ENTRYPOINT ["/usr/local/bin/delivery-service"]

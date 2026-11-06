@@ -1,0 +1,324 @@
+x-local-app-env: &local-app-env
+  APP_ENV: ${APP_ENV:-development}
+  AUTH_OFF_LOCAL_MODE: ${AUTH_OFF_LOCAL_MODE:-false}
+  LOCAL_TEST_USER_ID: ${LOCAL_TEST_USER_ID:-}
+
+x-kafka-env: &kafka-env
+  KAFKA_ENDPOINT: ${KAFKA_ENDPOINT:-kafka:9092}
+
+services:
+  redis:
+    image: redis:latest
+    build:
+      context: .
+      dockerfile: Docker/redis.Dockerfile
+    restart: unless-stopped
+    networks:
+      - routerunner-net
+
+  kafka:
+    image: kafka-broker:latest
+    build:
+      context: .
+      dockerfile: Docker/kafka.Dockerfile
+    hostname: kafka
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${KAFKA_EXTERNAL_PORT:-9094}:9094"
+    volumes:
+      - type: bind
+        source: ${KAFKA_KEYSTORE_PATH:-./certs/broker.keystore.jks}
+        target: /etc/kafka/secrets/broker.keystore.jks
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAFKA_CA_CERTIFICATE_PATH:-./certs/kafka-broker_pubk.crt}
+        target: /etc/kafka/secrets/kafka-broker_pubk.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      KAFKA_KEYSTORE_PASSWORD: ${KAFKA_KEYSTORE_PASSWORD:?KAFKA_KEYSTORE_PASSWORD is required}
+      KAFKA_KEY_PASSWORD: ${KAFKA_KEYSTORE_PASSWORD:?KAFKA_KEYSTORE_PASSWORD is required}
+      KAFKA_BROKER_SASL_USERNAME: ${KAFKA_BROKER_SASL_USERNAME:?KAFKA_BROKER_SASL_USERNAME is required}
+      KAFKA_BROKER_SASL_PASSWORD: ${KAFKA_BROKER_SASL_PASSWORD:?KAFKA_BROKER_SASL_PASSWORD is required}
+      KAFKA_ADMIN_SASL_USERNAME: ${KAFKA_ADMIN_SASL_USERNAME:?KAFKA_ADMIN_SASL_USERNAME is required}
+      KAFKA_ADMIN_SASL_PASSWORD: ${KAFKA_ADMIN_SASL_PASSWORD:?KAFKA_ADMIN_SASL_PASSWORD is required}
+      KAFKA_UI_SASL_USERNAME: ${KAFKA_UI_SASL_USERNAME:?KAFKA_UI_SASL_USERNAME is required}
+      KAFKA_UI_SASL_PASSWORD: ${KAFKA_UI_SASL_PASSWORD:?KAFKA_UI_SASL_PASSWORD is required}
+      KAFKA_DELIVERY_SERVICE_USERNAME: ${KAFKA_DELIVERY_SERVICE_USERNAME:?KAFKA_DELIVERY_SERVICE_USERNAME is required}
+      KAFKA_DELIVERY_SERVICE_PASSWORD: ${KAFKA_DELIVERY_SERVICE_PASSWORD:?KAFKA_DELIVERY_SERVICE_PASSWORD is required}
+      KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME: ${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME:?KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME is required}
+      KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD: ${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}
+      KAFKA_MATCHING_SERVICE_USERNAME: ${KAFKA_MATCHING_SERVICE_USERNAME:?KAFKA_MATCHING_SERVICE_USERNAME is required}
+      KAFKA_MATCHING_SERVICE_PASSWORD: ${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}
+      KAFKA_PARTNER_SERVICE_USERNAME: ${KAFKA_PARTNER_SERVICE_USERNAME:?KAFKA_PARTNER_SERVICE_USERNAME is required}
+      KAFKA_PARTNER_SERVICE_PASSWORD: ${KAFKA_PARTNER_SERVICE_PASSWORD:?KAFKA_PARTNER_SERVICE_PASSWORD is required}
+      KAFKA_NOTIFICATION_SERVICE_USERNAME: ${KAFKA_NOTIFICATION_SERVICE_USERNAME:?KAFKA_NOTIFICATION_SERVICE_USERNAME is required}
+      KAFKA_NOTIFICATION_SERVICE_PASSWORD: ${KAFKA_NOTIFICATION_SERVICE_PASSWORD:?KAFKA_NOTIFICATION_SERVICE_PASSWORD is required}
+    networks:
+      routerunner-net:
+        aliases:
+          - kafka
+
+  kafka-ui:
+    image: kafka-ui:latest
+    build:
+      context: .
+      dockerfile: Docker/kafkaUI.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - kafka
+    ports:
+      - "127.0.0.1:${KAFKA_UI_PORT:-8080}:8080"
+    volumes:
+      - type: bind
+        source: ${KAFKA_CA_CERTIFICATE_PATH:-./certs/kafka-broker_pubk.crt}
+        target: /run/secrets/kafka/kafka-broker_pubk.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      KAFKA_UI_SASL_USERNAME: ${KAFKA_UI_SASL_USERNAME:?KAFKA_UI_SASL_USERNAME is required}
+      KAFKA_UI_SASL_PASSWORD: ${KAFKA_UI_SASL_PASSWORD:?KAFKA_UI_SASL_PASSWORD is required}
+      KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG: 'org.apache.kafka.common.security.scram.ScramLoginModule required username="${KAFKA_UI_SASL_USERNAME:?KAFKA_UI_SASL_USERNAME is required}" password="${KAFKA_UI_SASL_PASSWORD:?KAFKA_UI_SASL_PASSWORD is required}";'
+    networks:
+      - routerunner-net
+
+  delivery-service:
+    image: delivery-service:latest
+    build:
+      context: ./delivery_service
+      dockerfile: ../Docker/delivery-service.Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      <<: *local-app-env
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      GATEWAY_DELIVERY_TOKEN: ${GATEWAY_DELIVERY_TOKEN:-}
+      LISTEN_ADDR: :8080
+      INTERNAL_MTLS_ENABLED: "false"
+    networks:
+      - routerunner-net
+
+  outbox-service:
+    image: outbox-service:latest
+    build:
+      context: ./outbox_service
+      dockerfile: ../Docker/outbox-service.Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - kafka
+    volumes:
+      - type: bind
+        source: ${KAFKA_CA_CERTIFICATE_PATH:-./certs/kafka-broker_pubk.crt}
+        target: /run/secrets/kafka-cert
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      <<: *kafka-env
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME: ${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME:?KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME is required}
+      KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD: ${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}
+      OUTBOX_POLL_INTERVAL: ${OUTBOX_POLL_INTERVAL:-2s}
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-50}
+    networks:
+      - routerunner-net
+
+  matching-service:
+    image: matching-service:latest
+    build:
+      context: ./matching_service
+      dockerfile: ../Docker/matching-service.Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - kafka
+      - redis
+    volumes:
+      - type: bind
+        source: ${KAFKA_CA_CERTIFICATE_PATH:-./certs/kafka-broker_pubk.crt}
+        target: /run/secrets/kafka/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      <<: [*local-app-env, *kafka-env]
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      KAFKA_MATCHING_SERVICE_USERNAME: ${KAFKA_MATCHING_SERVICE_USERNAME:-matching-service}
+      KAFKA_MATCHING_SERVICE_PASSWORD: ${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}
+      KAFKA_SSL_CA_FILE: /run/secrets/kafka/ca.crt
+      LISTEN_ADDR: :8081
+      INTERNAL_MTLS_ENABLED: "false"
+      MATCHING_SERVICE_TOKEN: ${MATCHING_SERVICE_TOKEN:-}
+      REDIS_PARTNER_GEO_KEY: ${REDIS_PARTNER_GEO_KEY:-routerunner:partners:locations}
+      REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY: ${REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY:-partner-location-updated-at}
+      REDIS_AVAILABLE_PARTNERS_KEY: ${REDIS_AVAILABLE_PARTNERS_KEY:-available-partners}
+      PARTNER_LOCATION_MAX_AGE: ${PARTNER_LOCATION_MAX_AGE:-2m}
+      OFFER_TTL: ${OFFER_TTL:-60s}
+    networks:
+      - routerunner-net
+
+  location-service:
+    image: location-service:latest
+    build:
+      context: ./location_service
+      dockerfile: ../Docker/location-service.Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - redis
+    environment:
+      <<: *local-app-env
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      LISTEN_ADDR: ${LOCATION_SERVICE_LISTEN_ADDR:-:8081}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_PARTNER_GEO_KEY: ${REDIS_PARTNER_GEO_KEY:-routerunner:partners:locations}
+      REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY: ${REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY:-partner-location-updated-at}
+    networks:
+      - routerunner-net
+
+  mobile-auth-service:
+    image: mobile-auth-service:latest
+    build:
+      context: ./mobile_auth_service
+      dockerfile: ../Docker/mobile-auth-service.Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      <<: *local-app-env
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      LISTEN_ADDR: :8080
+      MOBILE_SESSION_TTL: ${MOBILE_SESSION_TTL:-720h}
+      OTP_PEPPER: ${OTP_PEPPER:-}
+      SMS_PROVIDER_URL: ${SMS_PROVIDER_URL:-}
+      SMS_PROVIDER_BEARER_TOKEN: ${SMS_PROVIDER_BEARER_TOKEN:-}
+    networks:
+      - routerunner-net
+
+  notification-service:
+    image: notification-service:latest
+    build:
+      context: ./notification_service
+      dockerfile: ../Docker/notification-service.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - kafka
+      - redis
+    volumes:
+      - type: bind
+        source: ${KAFKA_CA_CERTIFICATE_PATH:-./certs/kafka-broker_pubk.crt}
+        target: /run/secrets/kafka-cert
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${GATEWAY_TLS_CA_CERTIFICATE_PATH:-./certs/ca.crt}
+        target: /run/secrets/gateway-cert
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      <<: [*local-app-env, *kafka-env]
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      REDIS_CONNECTION_PREFIX: ${REDIS_CONNECTION_PREFIX:-routerunner:ws}
+      KAFKA_NOTIFICATION_SERVICE_USERNAME: ${KAFKA_NOTIFICATION_SERVICE_USERNAME:-notification-service}
+      KAFKA_NOTIFICATION_SERVICE_PASSWORD: ${KAFKA_NOTIFICATION_SERVICE_PASSWORD:?KAFKA_NOTIFICATION_SERVICE_PASSWORD is required}
+      KAFKA_NOTIFICATION_CONSUMER_GROUP: ${KAFKA_NOTIFICATION_CONSUMER_GROUP:-delivery-notifications}
+      INTERNAL_MTLS_ENABLED: "false"
+      NOTIFICATION_SERVICE_TOKEN: ${NOTIFICATION_SERVICE_TOKEN:-}
+      GATEWAY_TLS_CA_FILE: /run/secrets/gateway-cert
+      GATEWAY_TLS_SERVER_NAME: ${GATEWAY_TLS_SERVER_NAME:-websocket-gateway}
+    networks:
+      - routerunner-net
+
+  websocket-gateway:
+    image: websocket-gateway:latest
+    build:
+      context: ./websocket_gateway
+      dockerfile: ../Docker/websocket-gateway.Dockerfile
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - delivery-service
+      - location-service
+      - mobile-auth-service
+      - notification-service
+      - redis
+    ports:
+      - "127.0.0.1:${WEBSOCKET_GATEWAY_PORT:-8445}:8443"
+    volumes:
+      - type: bind
+        source: ${WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH:-./certs/websocket-gateway.crt}
+        target: /run/secrets/tls-cert
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${WEBSOCKET_GATEWAY_TLS_PRIVATE_KEY_PATH:-./certs/websocket-gateway.key}
+        target: /run/secrets/tls-key
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      <<: *local-app-env
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      LISTEN_ADDR: :8443
+      TLS_CERT_FILE: /run/secrets/tls-cert
+      TLS_KEY_FILE: /run/secrets/tls-key
+      NOTIFICATION_CLIENT_DNS_NAME: ${NOTIFICATION_CLIENT_DNS_NAME:-notification-service}
+      INTERNAL_MTLS_ENABLED: "false"
+      NOTIFICATION_SERVICE_TOKEN: ${NOTIFICATION_SERVICE_TOKEN:-}
+      GATEWAY_DELIVERY_TOKEN: ${GATEWAY_DELIVERY_TOKEN:-}
+      DELIVERY_SERVICE_URL: ${DELIVERY_SERVICE_URL:-http://delivery-service:8080}
+      MOBILE_AUTH_SERVICE_URL: ${MOBILE_AUTH_SERVICE_URL:-http://mobile-auth-service:8080}
+      LOCATION_SERVICE_URL: ${LOCATION_SERVICE_URL:-http://location-service:8081}
+      GATEWAY_INSTANCE_URL: ${GATEWAY_INSTANCE_URL:-https://websocket-gateway:8443}
+      REDIS_CONNECTION_PREFIX: ${REDIS_CONNECTION_PREFIX:-routerunner:ws}
+      WEBSOCKET_ALLOWED_ORIGINS: ${WEBSOCKET_ALLOWED_ORIGINS:-}
+    networks:
+      - routerunner-net
+
+  partner-service:
+    image: ${PARTNER_SERVICE_IMAGE:-partner-service:latest}
+    profiles:
+      - partner
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - kafka
+    volumes:
+      - type: bind
+        source: ${KAFKA_CA_CERTIFICATE_PATH:-./certs/kafka-broker_pubk.crt}
+        target: /run/secrets/kafka/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      <<: *kafka-env
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      KAFKA_CONSUMER_TOPIC: partner.location.v1
+      KAFKA_CONSUMER_GROUP: partner-service
+      KAFKA_SSL_CA_FILE: /run/secrets/kafka/ca.crt
+      KAFKA_PARTNER_SERVICE_USERNAME: ${KAFKA_PARTNER_SERVICE_USERNAME:?KAFKA_PARTNER_SERVICE_USERNAME is required}
+      KAFKA_PARTNER_SERVICE_PASSWORD: ${KAFKA_PARTNER_SERVICE_PASSWORD:?KAFKA_PARTNER_SERVICE_PASSWORD is required}
+      H3_RESOLUTION: ${H3_RESOLUTION:-7}
+    networks:
+      - routerunner-net
+
+networks:
+  routerunner-net:
+    name: routerunner-net
+    driver: bridge

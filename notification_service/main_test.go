@@ -3,48 +3,120 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/segmentio/kafka-go"
 )
 
-func TestLoadSettingsDoesNotRequireKafkaCAFile(t *testing.T) {
+func TestLoadSettingsUsesMountedSecretPaths(t *testing.T) {
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_USERNAME", "notification-service")
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD", "test-password")
+	t.Setenv("INTERNAL_MTLS_ENABLED", "true")
+	t.Setenv("KAFKA_SSL_CA_FILE", "/unexpected/kafka-ca")
+	t.Setenv("NOTIFICATION_TLS_CERT_FILE", "/unexpected/cert")
+	t.Setenv("NOTIFICATION_TLS_KEY_FILE", "/unexpected/key")
+	t.Setenv("GATEWAY_TLS_CA_FILE", "/unexpected/gateway-ca")
+
 	value, err := loadSettings()
 	if err != nil {
 		t.Fatalf("loadSettings returned error: %v", err)
 	}
-	if value.kafkaEndpoint != "kafka:9092" {
-		t.Errorf("Kafka endpoint = %q, want kafka:9092", value.kafkaEndpoint)
+	if value.kafkaCAFile != "/run/secrets/kafka-cert" {
+		t.Errorf("Kafka CA file = %q, want /run/secrets/kafka-cert", value.kafkaCAFile)
+	}
+	if value.clientCertFile != "/run/secrets/tls-cert" {
+		t.Errorf("client certificate file = %q, want /run/secrets/tls-cert", value.clientCertFile)
+	}
+	if value.clientKeyFile != "/run/secrets/tls-key" {
+		t.Errorf("client key file = %q, want /run/secrets/tls-key", value.clientKeyFile)
+	}
+	if value.gatewayCAFile != "/unexpected/gateway-ca" {
+		t.Errorf("gateway CA file = %q, want configured path", value.gatewayCAFile)
 	}
 }
 
-func TestGatewayHTTPClientDoesNotVerifyServerCertificateOrPresentClientCertificate(t *testing.T) {
-	presentedCertificates := -1
+func TestDockerGatewayClientUsesHTTPSWithoutClientCertificate(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		presentedCertificates = len(r.TLS.PeerCertificates)
-		w.WriteHeader(http.StatusNoContent)
+		if len(r.TLS.PeerCertificates) != 0 {
+			t.Errorf("peer certificates = %d, want none in Docker non-mTLS mode", len(r.TLS.PeerCertificates))
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer notification-test-token" {
+			t.Errorf("Authorization = %q, want notification token", got)
+		}
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer server.Close()
 
-	client := newGatewayHTTPClient()
+	caPath := filepath.Join(t.TempDir(), "gateway-ca.pem")
+	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, certificatePEM, 0o600); err != nil {
+		t.Fatalf("write test CA certificate: %v", err)
+	}
+	client, err := newGatewayHTTPClient(settings{
+		internalMTLSEnabled: false,
+		gatewayToken:        "notification-test-token",
+		gatewayCAFile:       caPath,
+		gatewayServerName:   "example.com",
+	})
+	if err != nil {
+		t.Fatalf("create Docker-mode gateway client: %v", err)
+	}
 	defer client.CloseIdleConnections()
 
-	response, err := client.Get(server.URL)
+	notifier := httpGatewayNotifier{client: client, serviceToken: "notification-test-token"}
+	err = notifier.Notify(context.Background(), gatewayConnection{
+		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		UserID:       "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		GatewayURL:   server.URL,
+	}, "/delivery", json.RawMessage(`{"eventType":"ItemDelivered"}`))
 	if err != nil {
-		t.Fatalf("call gateway over TLS: %v", err)
+		t.Fatalf("send Docker-mode gateway notification: %v", err)
 	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusNoContent {
-		t.Fatalf("response status = %d, want %d", response.StatusCode, http.StatusNoContent)
+}
+
+func TestAuthOffLocalModeUsesVerifiedHTTPSWithoutToken(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) != 0 {
+			t.Errorf("peer certificates = %d, want none in auth-off local mode", len(r.TLS.PeerCertificates))
+		}
+		if got := r.Header.Get("Authorization"); got != "" {
+			t.Errorf("Authorization = %q, want no service token", got)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	caPath := filepath.Join(t.TempDir(), "gateway-ca.pem")
+	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, certificatePEM, 0o600); err != nil {
+		t.Fatalf("write test CA certificate: %v", err)
 	}
-	if presentedCertificates != 0 {
-		t.Fatalf("client certificates presented = %d, want none", presentedCertificates)
+	client, err := newGatewayHTTPClient(settings{
+		authOffLocalMode:    true,
+		internalMTLSEnabled: false,
+		gatewayCAFile:       caPath,
+		gatewayServerName:   "example.com",
+	})
+	if err != nil {
+		t.Fatalf("create auth-off gateway client: %v", err)
+	}
+	defer client.CloseIdleConnections()
+
+	notifier := httpGatewayNotifier{client: client}
+	err = notifier.Notify(context.Background(), gatewayConnection{
+		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		UserID:       "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		GatewayURL:   server.URL,
+	}, "/delivery", json.RawMessage(`{"eventType":"ItemDelivered"}`))
+	if err != nil {
+		t.Fatalf("send auth-off local notification: %v", err)
 	}
 }
 
@@ -298,6 +370,9 @@ func TestHTTPGatewayNotifierPostsConnectionAndUser(t *testing.T) {
 		if r.Method != http.MethodPost || r.URL.Path != "/delivery" {
 			t.Errorf("request = %s %s, want POST /delivery", r.Method, r.URL.Path)
 		}
+		if got := r.Header.Get("Authorization"); got != "Bearer notification-test-token" {
+			t.Errorf("Authorization = %q, want notification service token", got)
+		}
 		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
 			t.Errorf("decode notification: %v", err)
 		}
@@ -305,7 +380,7 @@ func TestHTTPGatewayNotifierPostsConnectionAndUser(t *testing.T) {
 	}))
 	defer server.Close()
 
-	notifier := httpGatewayNotifier{client: server.Client()}
+	notifier := httpGatewayNotifier{client: server.Client(), serviceToken: "notification-test-token"}
 	message := json.RawMessage(`{"eventType":"ItemDelivered"}`)
 	err := notifier.Notify(context.Background(), gatewayConnection{
 		ConnectionID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",

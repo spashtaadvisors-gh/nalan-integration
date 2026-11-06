@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -45,6 +47,7 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
 	t.Setenv("TLS_CERT_FILE", "/unexpected/cert")
 	t.Setenv("TLS_KEY_FILE", "/unexpected/key")
+	t.Setenv("TLS_CLIENT_CA_FILE", "/unexpected/gateway-ca")
 	t.Setenv("REDIS_PARTNER_GEO_KEY", "")
 
 	value, err := loadSettings()
@@ -56,6 +59,9 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	}
 	if value.serverKeyFile != "/run/secrets/tls-key" {
 		t.Errorf("server key file = %q, want /run/secrets/tls-key", value.serverKeyFile)
+	}
+	if value.gatewayCAFile != "/run/secrets/gateway-cert" {
+		t.Errorf("gateway CA file = %q, want /run/secrets/gateway-cert", value.gatewayCAFile)
 	}
 	if value.locationKey != "routerunner:partners:locations" {
 		t.Errorf("location key = %q, want location service Redis GEO key", value.locationKey)
@@ -133,12 +139,41 @@ func TestPersistOffersWritesOfferAndOutboxAtomically(t *testing.T) {
 	}
 }
 
-func TestOfferAcceptanceDoesNotRequireClientCertificate(t *testing.T) {
+func TestOfferAcceptanceRequiresGatewayCertificate(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
 	response := httptest.NewRecorder()
 	newRouter(api{}).ServeHTTP(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+
+	dockerRequest := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+	dockerRequest.Header.Set("Authorization", "Bearer local-test-token")
+	dockerResponse := httptest.NewRecorder()
+	newRouter(api{disableInternalMTLS: true, serviceToken: "local-test-token"}).ServeHTTP(dockerResponse, dockerRequest)
+	if dockerResponse.Code != http.StatusBadRequest {
+		t.Fatalf("Docker HTTP status = %d, want request to pass transport auth and fail body validation", dockerResponse.Code)
+	}
+}
+
+func TestOfferAcceptanceRequiresDockerBearerToken(t *testing.T) {
+	for _, authorization := range []string{"", "Bearer wrong-token"} {
+		request := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+		request.Header.Set("Authorization", authorization)
+		response := httptest.NewRecorder()
+		newRouter(api{disableInternalMTLS: true, serviceToken: "local-test-token"}).ServeHTTP(response, request)
+		if response.Code != http.StatusUnauthorized {
+			t.Errorf("authorization %q status = %d, want %d", authorization, response.Code, http.StatusUnauthorized)
+		}
+	}
+}
+
+func TestAuthOffLocalModeAcceptsUnauthenticatedRequest(t *testing.T) {
+	request := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+	response := httptest.NewRecorder()
+	newRouter(api{disableInternalMTLS: true, authOffLocalMode: true}).ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want %d", response.Code, http.StatusBadRequest)
+		t.Fatalf("status = %d, want body validation status %d", response.Code, http.StatusBadRequest)
 	}
 }
 
@@ -207,6 +242,7 @@ func TestOffersGinEndpointAcceptsOffer(t *testing.T) {
 		`{"eventType":"OfferAcceptedByPartner","offerId":"`+offerID.String()+
 			`","partnerUserId":"`+partnerID.String()+`"}`,
 	))
+	request.TLS = &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{}}}
 	response := httptest.NewRecorder()
 	newRouter(api{db: database}).ServeHTTP(response, request)
 

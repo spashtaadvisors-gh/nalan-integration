@@ -4,6 +4,8 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 project_dir="$(cd -- "${script_dir}/.." && pwd)"
 
+bash "${script_dir}/generate-gateway-tls-cert.sh"
+
 docker rm --force \
   kafka-broker \
   kafka-ui \

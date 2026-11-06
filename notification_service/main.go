@@ -3,14 +3,17 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,22 +31,52 @@ const (
 )
 
 type settings struct {
-	redisURL      string
-	redisPrefix   string
-	kafkaEndpoint string
-	kafkaUsername string
-	kafkaPassword string
-	consumerGroup string
+	redisURL            string
+	redisPrefix         string
+	kafkaEndpoint       string
+	kafkaUsername       string
+	kafkaPassword       string
+	kafkaCAFile         string
+	consumerGroup       string
+	clientCertFile      string
+	clientKeyFile       string
+	gatewayCAFile       string
+	gatewayServerName   string
+	internalMTLSEnabled bool
+	gatewayToken        string
+	authOffLocalMode    bool
 }
 
 func loadSettings() (settings, error) {
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
+	internalMTLSEnabled, err := boolEnvOrDefault("INTERNAL_MTLS_ENABLED", !authOffLocalMode)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && internalMTLSEnabled {
+		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
+	}
 	value := settings{
-		redisURL:      envOrDefault("REDIS_URL", "redis://redis:6379/0"),
-		redisPrefix:   envOrDefault("REDIS_CONNECTION_PREFIX", "routerunner:ws"),
-		kafkaEndpoint: envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
-		kafkaUsername: strings.TrimSpace(os.Getenv("KAFKA_NOTIFICATION_SERVICE_USERNAME")),
-		kafkaPassword: os.Getenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD"),
-		consumerGroup: envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
+		redisURL:            envOrDefault("REDIS_URL", "redis://redis:6379/0"),
+		redisPrefix:         envOrDefault("REDIS_CONNECTION_PREFIX", "routerunner:ws"),
+		kafkaEndpoint:       envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
+		kafkaUsername:       strings.TrimSpace(os.Getenv("KAFKA_NOTIFICATION_SERVICE_USERNAME")),
+		kafkaPassword:       os.Getenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD"),
+		kafkaCAFile:         "/run/secrets/kafka-cert",
+		consumerGroup:       envOrDefault("KAFKA_NOTIFICATION_CONSUMER_GROUP", "delivery-notifications"),
+		clientCertFile:      "/run/secrets/tls-cert",
+		clientKeyFile:       "/run/secrets/tls-key",
+		gatewayCAFile:       envOrDefault("GATEWAY_TLS_CA_FILE", "/run/secrets/gateway-cert"),
+		gatewayServerName:   envOrDefault("GATEWAY_TLS_SERVER_NAME", "websocket-gateway"),
+		internalMTLSEnabled: internalMTLSEnabled,
+		gatewayToken:        strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
+		authOffLocalMode:    authOffLocalMode,
 	}
 	for name, configured := range map[string]string{
 		"KAFKA_NOTIFICATION_SERVICE_USERNAME": value.kafkaUsername,
@@ -53,11 +86,32 @@ func loadSettings() (settings, error) {
 			return settings{}, fmt.Errorf("%s is required", name)
 		}
 	}
+	if !value.internalMTLSEnabled && !value.authOffLocalMode && value.gatewayToken == "" {
+		return settings{}, errors.New("NOTIFICATION_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+	}
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
 		return settings{}, fmt.Errorf("parse REDIS_URL: %w", err)
 	}
+	if strings.ContainsAny(value.gatewayServerName, "/?#@") || strings.TrimSpace(value.gatewayServerName) == "" {
+		return settings{}, errors.New("GATEWAY_TLS_SERVER_NAME must be a DNS name or IP address")
+	}
 	if strings.ContainsAny(value.redisPrefix, " \t\r\n") || strings.Trim(value.redisPrefix, ":") == "" {
 		return settings{}, errors.New("REDIS_CONNECTION_PREFIX must be a non-empty Redis key prefix")
+	}
+	if _, err := url.ParseRequestURI("https://" + value.gatewayServerName); err != nil {
+		return settings{}, fmt.Errorf("invalid GATEWAY_TLS_SERVER_NAME: %w", err)
+	}
+	return value, nil
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
 	}
 	return value, nil
 }
@@ -186,7 +240,8 @@ type notificationRequest struct {
 }
 
 type httpGatewayNotifier struct {
-	client *http.Client
+	client       *http.Client
+	serviceToken string
 }
 
 func (notifier httpGatewayNotifier) Notify(ctx context.Context, connection gatewayConnection, path string, message json.RawMessage) error {
@@ -204,6 +259,9 @@ func (notifier httpGatewayNotifier) Notify(ctx context.Context, connection gatew
 		return fmt.Errorf("create gateway notification request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if notifier.serviceToken != "" {
+		request.Header.Set("Authorization", "Bearer "+notifier.serviceToken)
+	}
 	response, err := notifier.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("call gateway %s: %w", endpoint, err)
@@ -409,6 +467,14 @@ func newKafkaReader(value settings) (*kafka.Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
 	}
+	caPEM, err := os.ReadFile(value.kafkaCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read Kafka CA file: %w", err)
+	}
+	rootCAs := x509.NewCertPool()
+	if !rootCAs.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("Kafka CA file contains no valid certificates")
+	}
 	return kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     []string{value.kafkaEndpoint},
 		Topic:       deliveryEventsTopic,
@@ -417,20 +483,35 @@ func newKafkaReader(value settings) (*kafka.Reader, error) {
 		Dialer: &kafka.Dialer{
 			Timeout:       10 * time.Second,
 			SASLMechanism: mechanism,
-			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
+			TLS:           &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: rootCAs},
 		},
 	}), nil
 }
 
-func newGatewayHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			// TLS encrypts gateway calls without authenticating the gateway server.
-			InsecureSkipVerify: true,
-		}},
+func newGatewayHTTPClient(value settings) (*http.Client, error) {
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: value.gatewayServerName}
+	if value.internalMTLSEnabled {
+		certificate, err := tls.LoadX509KeyPair(value.clientCertFile, value.clientKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load notification service TLS certificate and key: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{certificate}
+	} else if !value.authOffLocalMode && strings.TrimSpace(value.gatewayToken) == "" {
+		return nil, errors.New("NOTIFICATION_SERVICE_TOKEN is required when internal mTLS is disabled")
 	}
+	caPEM, err := os.ReadFile(value.gatewayCAFile)
+	if err != nil {
+		return nil, fmt.Errorf("read gateway TLS CA file: %w", err)
+	}
+	rootCAs := x509.NewCertPool()
+	if !rootCAs.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("gateway TLS CA file contains no valid certificates")
+	}
+	tlsConfig.RootCAs = rootCAs
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: tlsConfig},
+	}, nil
 }
 
 func run(ctx context.Context) error {
@@ -444,7 +525,10 @@ func run(ctx context.Context) error {
 	}
 	redisClient := redis.NewClient(redisOptions)
 	defer redisClient.Close()
-	httpClient := newGatewayHTTPClient()
+	httpClient, err := newGatewayHTTPClient(value)
+	if err != nil {
+		return err
+	}
 	defer httpClient.CloseIdleConnections()
 	reader, err := newKafkaReader(value)
 	if err != nil {
@@ -454,7 +538,7 @@ func run(ctx context.Context) error {
 
 	service := notificationService{
 		connections: redisConnectionFinder{client: redisClient, prefix: value.redisPrefix},
-		notifier:    httpGatewayNotifier{client: httpClient},
+		notifier:    httpGatewayNotifier{client: httpClient, serviceToken: value.gatewayToken},
 	}
 	log.Printf("notification service started topic=%s consumer_group=%s",
 		deliveryEventsTopic, value.consumerGroup)

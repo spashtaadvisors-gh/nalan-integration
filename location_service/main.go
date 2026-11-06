@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -46,23 +47,37 @@ return 1
 `
 
 type settings struct {
-	redisURL      string
-	geoKey        string
-	timestampKey  string
-	databaseURL   string
-	listenAddress string
+	redisURL         string
+	geoKey           string
+	timestampKey     string
+	databaseURL      string
+	listenAddress    string
+	authOffLocalMode bool
+	localTestUserID  string
 }
 
 func loadSettings() (settings, error) {
+	authOffLocalMode, err := boolEnvOrDefault("AUTH_OFF_LOCAL_MODE", false)
+	if err != nil {
+		return settings{}, err
+	}
+	if authOffLocalMode && strings.ToLower(envOrDefault("APP_ENV", "production")) != "development" {
+		return settings{}, errors.New("AUTH_OFF_LOCAL_MODE is allowed only when APP_ENV=development")
+	}
 	value := settings{
-		redisURL:      envOrDefault("REDIS_URL", "redis://redis:6379/0"),
-		geoKey:        envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
-		timestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
-		databaseURL:   strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		listenAddress: envOrDefault("LISTEN_ADDR", ":8081"),
+		redisURL:         envOrDefault("REDIS_URL", "redis://redis:6379/0"),
+		geoKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
+		timestampKey:     envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
+		databaseURL:      strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		listenAddress:    envOrDefault("LISTEN_ADDR", ":8081"),
+		authOffLocalMode: authOffLocalMode,
+		localTestUserID:  strings.TrimSpace(os.Getenv("LOCAL_TEST_USER_ID")),
 	}
 	if value.databaseURL == "" {
 		return settings{}, errors.New("DATABASE_URL is required")
+	}
+	if value.authOffLocalMode && value.localTestUserID == "" {
+		return settings{}, errors.New("LOCAL_TEST_USER_ID is required when AUTH_OFF_LOCAL_MODE is true")
 	}
 	if _, err := redis.ParseURL(value.redisURL); err != nil {
 		return settings{}, fmt.Errorf("parse REDIS_URL: %w", err)
@@ -75,6 +90,18 @@ func envOrDefault(name, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func boolEnvOrDefault(name string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s must be true or false", name)
+	}
+	return value, nil
 }
 
 type partnerLocation struct {
@@ -162,8 +189,10 @@ type locationPingRequest struct {
 }
 
 type locationAPI struct {
-	auth  locationAuthenticator
-	store locationStore
+	auth             locationAuthenticator
+	store            locationStore
+	authOffLocalMode bool
+	localTestUserID  string
 }
 
 func (api locationAPI) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
@@ -216,25 +245,31 @@ func (api locationAPI) updateLocation(w http.ResponseWriter, r *http.Request) {
 		writeLocationError(w, http.StatusBadRequest, "latitude must be between -90 and 90 and longitude between -180 and 180")
 		return
 	}
-	token, ok := locationBearerToken(r.Header.Get("Authorization"))
-	if !ok {
-		writeLocationError(w, http.StatusUnauthorized, "bearer token required")
-		return
-	}
+	var partnerID string
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	partnerID, err := api.auth.AuthenticateDriver(ctx, token)
-	switch {
-	case errors.Is(err, errInvalidLocationToken):
-		writeLocationError(w, http.StatusUnauthorized, errInvalidLocationToken.Error())
-		return
-	case errors.Is(err, errNotDeliveryPartner):
-		writeLocationError(w, http.StatusForbidden, errNotDeliveryPartner.Error())
-		return
-	case err != nil:
-		log.Printf("authenticate partner location ping: %v", err)
-		writeLocationError(w, http.StatusServiceUnavailable, "authentication service unavailable")
-		return
+	if api.authOffLocalMode {
+		partnerID = api.localTestUserID
+	} else {
+		token, ok := locationBearerToken(r.Header.Get("Authorization"))
+		if !ok {
+			writeLocationError(w, http.StatusUnauthorized, "bearer token required")
+			return
+		}
+		var err error
+		partnerID, err = api.auth.AuthenticateDriver(ctx, token)
+		switch {
+		case errors.Is(err, errInvalidLocationToken):
+			writeLocationError(w, http.StatusUnauthorized, errInvalidLocationToken.Error())
+			return
+		case errors.Is(err, errNotDeliveryPartner):
+			writeLocationError(w, http.StatusForbidden, errNotDeliveryPartner.Error())
+			return
+		case err != nil:
+			log.Printf("authenticate partner location ping: %v", err)
+			writeLocationError(w, http.StatusServiceUnavailable, "authentication service unavailable")
+			return
+		}
 	}
 	location := partnerLocation{
 		PartnerID: partnerID, Latitude: *input.Latitude, Longitude: *input.Longitude,
@@ -338,7 +373,10 @@ func run(ctx context.Context) error {
 		geoKey:       value.geoKey,
 		timestampKey: value.timestampKey,
 	}
-	locationAPI := locationAPI{auth: postgresLocationAuthenticator{db: db}, store: store}
+	locationAPI := locationAPI{
+		auth: postgresLocationAuthenticator{db: db}, store: store,
+		authOffLocalMode: value.authOffLocalMode, localTestUserID: value.localTestUserID,
+	}
 	server := &http.Server{
 		Addr:              value.listenAddress,
 		Handler:           locationAPI.routes(db, redisClient),

@@ -187,6 +187,39 @@ func TestWebSocketDeliveryRequestCallsDeliveryService(t *testing.T) {
 	}
 }
 
+func TestWebSocketAuthOffModeUsesConfiguredLocalIdentity(t *testing.T) {
+	const localUserID = "7d047326-3289-4a6e-88db-c35ed10865b2"
+	authenticator := &fakeAuthenticator{}
+	registry := newFakeRegistry()
+	gateway := newGateway(authenticator, registry, nil)
+	gateway.authOffLocalMode = true
+	gateway.localTestUserID = localUserID
+	server := httptest.NewServer(http.HandlerFunc(gateway.serveWebSocket))
+	defer server.Close()
+
+	socket, response, err := websocket.DefaultDialer.Dial("ws"+server.URL[len("http"):], nil)
+	if err != nil {
+		t.Fatalf("dial unauthenticated websocket (response %#v): %v", response, err)
+	}
+	defer socket.Close()
+	var welcome map[string]any
+	if err := socket.ReadJSON(&welcome); err != nil {
+		t.Fatalf("read connection welcome: %v", err)
+	}
+
+	select {
+	case record := <-registry.registered:
+		if record.UserID != localUserID || record.DeviceSessionID != "local-test-session" {
+			t.Fatalf("registered identity = %+v", record)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("websocket connection was not registered")
+	}
+	if authenticator.token != "" {
+		t.Fatalf("authenticator was called with token %q in auth-off mode", authenticator.token)
+	}
+}
+
 func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/delivery" {
@@ -197,6 +230,9 @@ func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 		}
 		if r.Header.Get("X-User-Id") != "verified-user" || r.Header.Get("X-User-Roles") != "customer" {
 			t.Errorf("identity headers = %q/%q", r.Header.Get("X-User-Id"), r.Header.Get("X-User-Roles"))
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer delivery-test-token" {
+			t.Errorf("Authorization = %q, want gateway service token", got)
 		}
 		var input map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
@@ -209,7 +245,9 @@ func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 		_, _ = w.Write([]byte(`{"delivery_id":"delivery-id","status":"REQUESTED"}`))
 	}))
 	defer server.Close()
-	client := deliveryHTTPClient{endpoint: server.URL + "/delivery", client: server.Client()}
+	client := deliveryHTTPClient{
+		endpoint: server.URL + "/delivery", client: server.Client(), serviceToken: "delivery-test-token",
+	}
 	status, body, err := client.CreateDelivery(context.Background(), "verified-user",
 		json.RawMessage(` { "pickup": {}, "dropoff": {} } `))
 	if err != nil {
@@ -217,6 +255,31 @@ func TestDeliveryHTTPClientPostsAuthenticatedUserAndRequest(t *testing.T) {
 	}
 	if status != http.StatusCreated || !json.Valid(body) {
 		t.Fatalf("CreateDelivery response = %d %s", status, body)
+	}
+}
+
+func TestNotificationServiceBearerTokenAuthorization(t *testing.T) {
+	if !hasBearerToken("Bearer notification-test-token", "notification-test-token") {
+		t.Fatal("valid notification service token was rejected")
+	}
+	if hasBearerToken("Bearer wrong-token", "notification-test-token") {
+		t.Fatal("incorrect notification service token was accepted")
+	}
+	if hasBearerToken("Bearer notification-test-token", "") {
+		t.Fatal("request was authorized when the expected token was empty")
+	}
+}
+
+func TestAuthOffLocalModeAcceptsUnauthenticatedNotificationCallback(t *testing.T) {
+	gateway := newGateway(nil, newFakeRegistry(), nil)
+	gateway.authOffLocalMode = true
+	request := httptest.NewRequest(http.MethodPost, "/delivery", strings.NewReader(`{}`))
+	response := httptest.NewRecorder()
+
+	gateway.serveNotification(response, request)
+
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want request validation status %d", response.Code, http.StatusBadRequest)
 	}
 }
 

@@ -50,10 +50,21 @@ REDIS_URL=redis://redis:6379/0
 REDIS_CONNECTION_PREFIX=routerunner:ws
 KAFKA_ENDPOINT=kafka:9092
 KAFKA_NOTIFICATION_CONSUMER_GROUP=delivery-notifications
+GATEWAY_TLS_SERVER_NAME=websocket-gateway
+INTERNAL_MTLS_ENABLED=true
 ```
 
-Kafka connections use SASL_SSL with SCRAM-SHA-512. Gateway calls use TLS
-encryption without validating the gateway server certificate.
+Kafka connections use SASL_SSL with SCRAM-SHA-512. At startup, the service
+loads the Kafka CA certificate from `/run/secrets/kafka-cert`.
+
+Gateway calls use mTLS by default. In local Docker mode, the notification
+service makes an HTTPS request to the public gateway listener, verifies the
+gateway certificate against `/run/secrets/gateway-cert`, and authenticates
+with `NOTIFICATION_SERVICE_TOKEN` unless `AUTH_OFF_LOCAL_MODE=true`; it does not
+load a client certificate or private key. Set
+`INTERNAL_MTLS_ENABLED=false` for this mode. Auth-off mode is restricted to
+`APP_ENV=development` and still verifies the gateway HTTPS certificate. The
+gateway CA certificate is mounted at runtime and is not included in the image.
 
 ## Build and run
 

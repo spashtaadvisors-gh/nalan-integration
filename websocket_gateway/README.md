@@ -48,9 +48,13 @@ sending a `delivery.request` message containing the Delivery Service request:
 }
 ```
 
-The gateway posts the request to the Delivery Service's `/delivery` endpoint
-over TLS, setting `X-User-Id` from the authenticated mobile session
-(never from the message). A successful creation is returned to that socket as
+The gateway posts the request to the Delivery Service's `/delivery` endpoint,
+setting `X-User-Id` from the authenticated mobile session (never from the
+message). Internal mTLS is enabled by default. The local Docker launcher uses
+private HTTP on the Docker network and authenticates with
+`GATEWAY_DELIVERY_TOKEN` unless `AUTH_OFF_LOCAL_MODE=true`. In auth-off mode,
+the gateway uses the configured `LOCAL_TEST_USER_ID` as the socket identity.
+A successful creation is returned to that socket as
 `{"type":"delivery.created","delivery_id":"...","status":"REQUESTED"}`;
 validation failures return an `error` message.
 
@@ -65,8 +69,8 @@ the same WebSocket:
 The pickup type may also be sent as `delivery.picked_up`.
 
 The gateway maps these messages to `ItemPickedUp` and `ItemDelivered` and posts
-them to `/delivery/{delivery_id}/milestones` over TLS. It uses the
-authenticated WebSocket user's ID as `X-User-Id` and sends the
+them to `/delivery/{delivery_id}/milestones`. It uses the authenticated
+WebSocket user's ID as `X-User-Id` and sends the
 `delivery_partner` role; the Delivery Service verifies that this user is the
 delivery's assigned partner. Successful reports return a
 `delivery.milestone.updated` message. Reports rejected by the Delivery
@@ -85,10 +89,13 @@ gateway instance that owns the socket. The notification worker uses this field
 to route a notification to the correct instance. Configure
 `GATEWAY_INSTANCE_URL` to the instance's reachable internal HTTPS origin.
 
-`POST /offers` and `POST /delivery` accept notification calls over TLS. Each
-request identifies a `connectionId` and `userId`; the gateway checks that pair
-against the live Redis registry and writes the supplied JSON message to that
-socket.
+`POST /offers` and `POST /delivery` accept calls from the notification service.
+By default, the gateway requires its verified client certificate. In local
+Docker mode, it requires `NOTIFICATION_SERVICE_TOKEN` over HTTPS instead, unless
+`AUTH_OFF_LOCAL_MODE=true`.
+Each request identifies a `connectionId` and `userId`; the gateway checks that
+pair against the live Redis registry and writes the supplied JSON message to
+that socket.
 
 ## Configuration
 
@@ -100,13 +107,21 @@ Required environment variables:
 - `TLS_KEY_FILE`
 - `GATEWAY_INSTANCE_URL` (required HTTPS origin, for example
   `https://websocket-gateway:8443`)
+- `INTERNAL_MTLS_ENABLED` (default `true`; local Docker sets this to `false`)
+- `AUTH_OFF_LOCAL_MODE` (default `false`; requires `APP_ENV=development`)
+- `LOCAL_TEST_USER_ID` (existing user UUID; required in auth-off mode)
+- `GATEWAY_DELIVERY_TOKEN` and `NOTIFICATION_SERVICE_TOKEN` (required when
+  internal mTLS is disabled and auth-off mode is not enabled)
 
 Optional environment variables:
 
 - `LISTEN_ADDR` (default `:8443`)
 - `REDIS_CONNECTION_PREFIX` (default `routerunner:ws`)
-- `DELIVERY_SERVICE_URL` (default `https://delivery-service:8443`; HTTPS origin
-  or its `/delivery` endpoint)
+- `NOTIFICATION_CLIENT_DNS_NAME` (default `notification-service`)
+- `DELIVERY_SERVICE_URL` (default `https://delivery-service:8443` with mTLS,
+  or `http://delivery-service:8080` in local Docker mode)
+- `DELIVERY_SERVICE_CA_FILE` (default
+  `/usr/local/share/ca-certificates/delivery-service-ca.crt`)
 - `MOBILE_AUTH_SERVICE_URL` (default `http://mobile-auth-service:8080`;
   reachable only on the internal service network)
 - `LOCATION_SERVICE_URL` (default `http://location-service:8081`;
@@ -114,9 +129,12 @@ Optional environment variables:
 - `WEBSOCKET_ALLOWED_ORIGINS` (comma-separated exact origins; requests without
   an `Origin` header are allowed for native clients)
 
-Gateway calls to the Delivery Service use TLS encryption without validating
-the Delivery Service's server certificate. The gateway's certificate and key
-are used only to serve TLS to clients.
+The gateway's public HTTPS certificate and private key are mounted at runtime;
+they are not included in the image. Internal service CA files are used only
+when internal mTLS is enabled. Local Docker mode uses HTTPS only for the
+public gateway listener and does not load internal service certificates. Its
+host port is bound to loopback by the launcher; see
+[local Docker service security](../docs/local-docker-mode.md).
 
 ## Run
 
@@ -131,13 +149,6 @@ before starting the gateway so their internal DNS names resolve on
 should set the shared API client's `setBaseUrl()` to the gateway's public HTTPS
 origin; the generated auth/profile/location API methods already use the gateway
 paths.
-
-Generate local certificates before launching the container with
-`scripts/generate-tls-certs.sh`. The launcher mounts the gateway certificate
-and key from `/home/settiy/websocket-gateway.crt` and
-`/home/settiy/websocket-gateway.key` by default; override these host paths with
-`WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH` and
-`WEBSOCKET_GATEWAY_TLS_PRIVATE_KEY_PATH`.
 
 The container build and launchers are available through
 `Docker/websocket-gateway.Dockerfile` and `scripts/start-websocket-gateway.sh`.
