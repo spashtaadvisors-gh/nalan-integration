@@ -36,6 +36,8 @@ const (
 	defaultRedisPrefix     = "routerunner:ws"
 	defaultDeliveryMTLSURL = "https://delivery-service:8443"
 	defaultDeliveryHTTPURL = "http://delivery-service:8080"
+	defaultMatchingMTLSURL = "https://matching-service:8443"
+	defaultMatchingHTTPURL = "http://matching-service:8081"
 	defaultMobileAuthURL   = "http://mobile-auth-service:8080"
 	defaultLocationURL     = "http://location-service:8081"
 	connectionTTL          = 90 * time.Second
@@ -58,9 +60,12 @@ type settings struct {
 	internalMTLSEnabled       bool
 	notificationServiceToken  string
 	deliveryServiceToken      string
+	matchingServiceToken      string
 	gatewayInstanceURL        string
 	deliveryServiceURL        string
 	deliveryServiceCAFile     string
+	matchingServiceURL        string
+	matchingServiceCAFile     string
 	mobileAuthServiceURL      string
 	locationServiceURL        string
 	allowedOrigins            map[string]struct{}
@@ -84,8 +89,10 @@ func loadSettings() (settings, error) {
 		return settings{}, errors.New("INTERNAL_MTLS_ENABLED must be false when AUTH_OFF_LOCAL_MODE is true")
 	}
 	defaultDeliveryURL := defaultDeliveryMTLSURL
+	defaultMatchingURL := defaultMatchingMTLSURL
 	if !internalMTLSEnabled {
 		defaultDeliveryURL = defaultDeliveryHTTPURL
+		defaultMatchingURL = defaultMatchingHTTPURL
 	}
 	cfg := settings{
 		listenAddress:             envOrDefault("LISTEN_ADDR", defaultListenAddress),
@@ -99,9 +106,12 @@ func loadSettings() (settings, error) {
 		internalMTLSEnabled:       internalMTLSEnabled,
 		notificationServiceToken:  strings.TrimSpace(os.Getenv("NOTIFICATION_SERVICE_TOKEN")),
 		deliveryServiceToken:      strings.TrimSpace(os.Getenv("GATEWAY_DELIVERY_TOKEN")),
+		matchingServiceToken:      strings.TrimSpace(os.Getenv("MATCHING_SERVICE_TOKEN")),
 		gatewayInstanceURL:        strings.TrimSpace(os.Getenv("GATEWAY_INSTANCE_URL")),
 		deliveryServiceURL:        envOrDefault("DELIVERY_SERVICE_URL", defaultDeliveryURL),
 		deliveryServiceCAFile:     envOrDefault("DELIVERY_SERVICE_CA_FILE", "/run/secrets/delivery-service-ca.crt"),
+		matchingServiceURL:        envOrDefault("MATCHING_SERVICE_URL", defaultMatchingURL),
+		matchingServiceCAFile:     envOrDefault("MATCHING_SERVICE_CA_FILE", "/run/secrets/matching-service-ca.crt"),
 		mobileAuthServiceURL:      envOrDefault("MOBILE_AUTH_SERVICE_URL", defaultMobileAuthURL),
 		locationServiceURL:        envOrDefault("LOCATION_SERVICE_URL", defaultLocationURL),
 		allowedOrigins:            make(map[string]struct{}),
@@ -133,6 +143,9 @@ func loadSettings() (settings, error) {
 		if cfg.deliveryServiceToken == "" {
 			return settings{}, errors.New("GATEWAY_DELIVERY_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
 		}
+		if cfg.matchingServiceToken == "" {
+			return settings{}, errors.New("MATCHING_SERVICE_TOKEN is required when INTERNAL_MTLS_ENABLED is false")
+		}
 	}
 	instanceURL, err := url.Parse(cfg.gatewayInstanceURL)
 	if err != nil || instanceURL.Scheme != "https" || instanceURL.Host == "" ||
@@ -152,6 +165,18 @@ func loadSettings() (settings, error) {
 	}
 	deliveryURL.Path = "/delivery"
 	cfg.deliveryServiceURL = deliveryURL.String()
+	matchingURL, err := url.Parse(cfg.matchingServiceURL)
+	expectedMatchingScheme := "https"
+	if !cfg.internalMTLSEnabled {
+		expectedMatchingScheme = "http"
+	}
+	if err != nil || matchingURL.Scheme != expectedMatchingScheme || matchingURL.Host == "" ||
+		matchingURL.User != nil || matchingURL.RawQuery != "" || matchingURL.Fragment != "" ||
+		(matchingURL.Path != "" && matchingURL.Path != "/" && matchingURL.Path != "/offers") {
+		return settings{}, fmt.Errorf("MATCHING_SERVICE_URL must be an %s origin or /offers endpoint without a query or fragment", strings.ToUpper(expectedMatchingScheme))
+	}
+	matchingURL.Path = "/offers"
+	cfg.matchingServiceURL = matchingURL.String()
 	authURL, err := url.Parse(cfg.mobileAuthServiceURL)
 	if err != nil || (authURL.Scheme != "http" && authURL.Scheme != "https") || authURL.Host == "" ||
 		authURL.User != nil || authURL.RawQuery != "" || authURL.Fragment != "" ||
@@ -627,7 +652,9 @@ type gateway struct {
 	notificationServiceToken  string
 	authOffLocalMode          bool
 	localTestUserID           string
+	ticketStore               *redis.Client
 	deliveryService           deliveryServiceCaller
+	matchingOffers            matchingOfferCaller
 	mobileAuthProxy           http.Handler
 	locationServiceProxy      http.Handler
 	mu                        sync.Mutex
@@ -655,6 +682,7 @@ func newGateway(auth sessionAuthenticator, registry connectionRegistry, origins 
 }
 
 func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
+	g.ticketStore = redisClient
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -673,6 +701,8 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 	mux.HandleFunc("GET /ws", g.serveWebSocket)
 	mux.HandleFunc("POST /offers", g.serveNotification)
 	mux.HandleFunc("POST /delivery", g.serveNotification)
+	mux.HandleFunc("POST /api/deliveries", g.createDeliveryHTTP(db))
+	mux.HandleFunc("POST /api/partners/me/offers/accept", g.acceptOfferHTTP(db))
 	authProxy := g.mobileAuthProxy
 	if authProxy == nil {
 		authProxy = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -682,6 +712,7 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 	mux.Handle("POST /api/mobile/auth/start", authProxy)
 	mux.Handle("POST /api/mobile/auth/verify", authProxy)
 	mux.Handle("POST /api/mobile/auth/logout", authProxy)
+	mux.HandleFunc("POST /api/mobile/ws-ticket", g.createWebSocketTicket)
 	mux.Handle("GET /api/profiles/me", authProxy)
 	mux.Handle("PUT /api/profiles/me", authProxy)
 	locationProxy := g.locationServiceProxy
@@ -691,7 +722,24 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 		})
 	}
 	mux.Handle("POST /api/partners/me/location", locationProxy)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if _, allowed := g.origins[origin]; !allowed {
+				http.Error(w, "origin is not allowed", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Vary", "Origin")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 type notificationRequest struct {
@@ -796,6 +844,18 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 	if g.authOffLocalMode {
 		currentIdentity = identity{
 			UserID: g.localTestUserID, DeviceSessionID: "local-test-session",
+		}
+	} else if ticket := webSocketTicketFromProtocols(r.Header.Get("Sec-WebSocket-Protocol")); ticket != "" {
+		var err error
+		currentIdentity, err = g.consumeWebSocketTicket(r.Context(), ticket)
+		if err != nil {
+			if errors.Is(err, errInvalidWebSocketTicket) {
+				http.Error(w, "invalid or expired websocket ticket", http.StatusUnauthorized)
+				return
+			}
+			log.Printf("consume websocket ticket: %v", err)
+			http.Error(w, "websocket authentication unavailable", http.StatusServiceUnavailable)
+			return
 		}
 	} else {
 		token, ok := bearerToken(r.Header.Get("Authorization"))
@@ -1194,6 +1254,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	matchingClient, err := newMatchingOfferHTTPClient(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
 	mobileAuthProxy, err := newMobileAuthProxy(cfg.mobileAuthServiceURL)
 	if err != nil {
 		log.Fatal(err)
@@ -1238,6 +1302,7 @@ func main() {
 	gateway.authOffLocalMode = cfg.authOffLocalMode
 	gateway.localTestUserID = cfg.localTestUserID
 	gateway.deliveryService = deliveryClient
+	gateway.matchingOffers = matchingClient
 	gateway.mobileAuthProxy = mobileAuthProxy
 	gateway.locationServiceProxy = locationServiceProxy
 	server := &http.Server{

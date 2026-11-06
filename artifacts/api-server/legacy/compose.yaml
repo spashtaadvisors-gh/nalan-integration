@@ -251,6 +251,7 @@ services:
       - "host.docker.internal:host-gateway"
     depends_on:
       - delivery-service
+      - matching-service
       - location-service
       - mobile-auth-service
       - notification-service
@@ -281,6 +282,8 @@ services:
       INTERNAL_MTLS_ENABLED: "false"
       NOTIFICATION_SERVICE_TOKEN: ${NOTIFICATION_SERVICE_TOKEN:-}
       GATEWAY_DELIVERY_TOKEN: ${GATEWAY_DELIVERY_TOKEN:-}
+      MATCHING_SERVICE_TOKEN: ${MATCHING_SERVICE_TOKEN:-}
+      MATCHING_SERVICE_URL: ${MATCHING_SERVICE_URL:-http://matching-service:8081}
       DELIVERY_SERVICE_URL: ${DELIVERY_SERVICE_URL:-http://delivery-service:8080}
       MOBILE_AUTH_SERVICE_URL: ${MOBILE_AUTH_SERVICE_URL:-http://mobile-auth-service:8080}
       LOCATION_SERVICE_URL: ${LOCATION_SERVICE_URL:-http://location-service:8081}

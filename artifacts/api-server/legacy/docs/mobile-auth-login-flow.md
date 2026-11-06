@@ -130,3 +130,27 @@ containing `phone` and `code`.
 
 Requests need HTTPS to the public gateway. Never expose OTPs, installation
 secrets, or bearer tokens in logs; do not put bearer tokens in WebSocket URLs.
+
+## Customer and driver operations
+
+The mobile client calls the public gateway with the session bearer token:
+
+- `POST /api/deliveries` creates a delivery for a customer profile. The gateway
+  checks the account role and forwards the request to Delivery Service using its
+  configured internal authentication.
+- `POST /api/partners/me/offers/accept` accepts an offer for a driver profile.
+  The client sends only `offerId`; the gateway derives the partner user ID from
+  the authenticated session before calling Matching Service.
+- `POST /api/partners/me/location` forwards driver coordinates to Location
+  Service. Drivers explicitly start and stop location sharing in the app.
+- Native WebSocket clients connect to `/ws` with the bearer token in the
+  `Authorization` header. Browser clients first call
+  `POST /api/mobile/ws-ticket`, then pass the short-lived, one-use ticket as an
+  `rr-ticket.<ticket>` WebSocket subprotocol. Never put a session token or
+  ticket in the WebSocket URL. Add browser preview origins to
+  `WEBSOCKET_ALLOWED_ORIGINS`.
+
+Delivery status and driver offers arrive as live notification callbacks. The
+current backend does not expose a delivery history or missed-event replay
+endpoint, so the app stores the deliveries and offers it has already received
+on the device.

@@ -1,0 +1,24 @@
+kind = "mobile"
+previewPath = "/"
+title = "RouteRunner Mobile"
+description = "A native mobile client for customers placing delivery orders and drivers receiving and completing deliveries."
+version = "1.0.0"
+id = "artifacts/routerunner-mobile"
+router = "expo-domain"
+
+[[services]]
+name = "expo"
+ensurePreviewReachable = "/status"
+paths = [ "/" ]
+localPort = 20738
+
+[services.development]
+run = "pnpm --filter @workspace/routerunner-mobile run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/routerunner-mobile", "run", "build" ]
+run = [ "pnpm", "--filter", "@workspace/routerunner-mobile", "run", "serve" ]
+
+[services.env]
+PORT = "20738"
+BASE_PATH = "/"
