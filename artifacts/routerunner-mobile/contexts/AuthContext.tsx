@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
-import * as SecureStore from 'expo-secure-store';
+import { authStorage as SecureStore } from '@/services/authStorage';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { GatewayError, Profile, gatewayApi, getGatewayUrl, restoreGatewayUrl, saveGatewayUrl } from '@/services/gateway';

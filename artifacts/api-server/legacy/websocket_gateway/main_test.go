@@ -467,7 +467,9 @@ func TestWebSocketDeliveryMilestonesCallDeliveryService(t *testing.T) {
 		eventType   string
 		status      string
 	}{
-		{"delivery.pickedup", "ItemPickedUp", "PICKED_UP"},
+{"delivery.arrived_pickup", "PartnerArrivedAtPickup", "ASSIGNED"},
+{"delivery.pickedup", "ItemPickedUp", "PICKED_UP"},
+{"delivery.arrived_dropoff", "PartnerArrivedAtDropoff", "PICKED_UP"},
 		{"delivery.delivered", "ItemDelivered", "DELIVERED"},
 	} {
 		deliveryService.body = []byte(`{"delivery_id":"` + deliveryID +

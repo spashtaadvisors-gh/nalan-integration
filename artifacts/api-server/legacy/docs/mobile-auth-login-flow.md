@@ -154,3 +154,61 @@ Delivery status and driver offers arrive as live notification callbacks. The
 current backend does not expose a delivery history or missed-event replay
 endpoint, so the app stores the deliveries and offers it has already received
 on the device.
+
+### Browser credential storage
+
+The Expo browser preview uses tab-scoped `sessionStorage` for its installation
+ID and bearer token; native installations use OS-backed SecureStore. Closing
+the browser tab ends the locally remembered session, so a new tab may require
+OTP verification again. Browser storage is not OS-encrypted storage and is
+accessible to same-origin scripts. Do not embed untrusted scripts.
+
+### Driver setup for local testing
+
+Driver self-registration creates a profile, not an approved delivery partner.
+Approval and availability remain dispatch-owned; the client must not give
+itself an ACTIVE status or a rating. Before testing offers:
+
+1. Register a driver and obtain its `userId` from `GET /api/profiles/me`.
+2. In the local test PostgreSQL database, provision that registered UUID:
+
+   ```sql
+   -- Local test fixture only; replace the UUID with the registered driver ID.
+   INSERT INTO delivery_partners (user_id, vehicle_type, status, rating, approved_at)
+   VALUES ('<driver UUID>', 'BICYCLE', 'ACTIVE', 4.0, now())
+   ON CONFLICT (user_id) DO UPDATE
+   SET status = 'ACTIVE', rating = 4.0, approved_at = now();
+   ```
+
+3. Mark this driver available in the local Redis instance (from the legacy
+   directory, using the same Compose options as the running stack):
+
+   ```sh
+   docker compose exec redis redis-cli SADD available-partners '<driver UUID>'
+   ```
+
+   Use the configured `REDIS_AVAILABLE_PARTNERS_KEY` if it differs from the
+   default. To take the fixture offline, use `SREM` instead of `SADD`.
+4. In the driver's Offers screen, enable **Share location for matching** and
+   grant location permission. Keep the app open. Matching requires a fresh
+   location within one mile of the customer's pickup, ACTIVE partner status,
+   rating of at least 4.0, and availability-set membership.
+5. Create the customer order only after these prerequisites are met. Kafka,
+   matching, outbox, notifications, and the gateway must all be running for
+   offers to reach the driver. No offers are fabricated by the mobile client.
+
+### Required delivery milestones
+
+The driver UI sends these WebSocket commands in order and advances only after
+the gateway confirms the event:
+
+| Command | Backend event | Resulting status |
+| --- | --- | --- |
+| `delivery.arrived_pickup` | `PartnerArrivedAtPickup` | `ASSIGNED` |
+| `delivery.pickedup` | `ItemPickedUp` | `PICKED_UP` |
+| `delivery.arrived_dropoff` | `PartnerArrivedAtDropoff` | `PICKED_UP` |
+| `delivery.delivered` | `ItemDelivered` | `DELIVERED` |
+
+Arrival confirmations are persisted locally because the two arrival events
+do not change the delivery status. Restoring progress on another device still
+requires the future server snapshot/replay endpoint.

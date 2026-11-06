@@ -21,6 +21,20 @@ interface OfferRecord {
 interface ActiveDelivery {
   id: string;
   status: string;
+  arrivedPickup?: boolean;
+  arrivedDropoff?: boolean;
+}
+
+type Milestone = 'delivery.arrived_pickup' | 'delivery.pickedup' | 'delivery.arrived_dropoff' | 'delivery.delivered';
+
+function nextMilestone(delivery: ActiveDelivery): { type: Milestone; title: string } | null {
+  if (delivery.status === 'ASSIGNED') return delivery.arrivedPickup
+    ? { type: 'delivery.pickedup', title: 'Confirm pickup' }
+    : { type: 'delivery.arrived_pickup', title: 'Arrived at pickup' };
+  if (delivery.status === 'PICKED_UP') return delivery.arrivedDropoff
+    ? { type: 'delivery.delivered', title: 'Confirm delivery' }
+    : { type: 'delivery.arrived_dropoff', title: 'Arrived at dropoff' };
+  return null;
 }
 
 function messageText(message: SocketMessage, ...keys: string[]) {
@@ -72,7 +86,7 @@ export function DriverDashboard() {
   }, [profile?.userId]);
 
   const onSocketMessage = useCallback((message: SocketMessage) => {
-    const event = messageText(message, 'eventType', 'type');
+    const event = messageText(message, 'eventType', 'event_type', 'type');
     if (event === 'OfferSentToPartner' || event === 'offer.sent') {
       const offerId = messageText(message, 'offerId', 'offer_id');
       const deliveryId = messageText(message, 'deliveryId', 'delivery_id');
@@ -86,14 +100,20 @@ export function DriverDashboard() {
       return;
     }
     const deliveryId = messageText(message, 'delivery_id', 'deliveryId');
-    const status = event === 'ItemPickedUp' ? 'PICKED_UP'
+    const status = event === 'PartnerArrivedAtPickup' ? 'ASSIGNED'
+      : event === 'PartnerArrivedAtDropoff' ? 'PICKED_UP'
+      : event === 'ItemPickedUp' ? 'PICKED_UP'
       : event === 'ItemDelivered' ? 'DELIVERED'
         : event === 'DeliveryAssigned' ? 'ASSIGNED'
           : event === 'delivery.milestone.updated' ? messageText(message, 'status')
             : '';
     if (!deliveryId || !status) return;
     setActiveDeliveries((current) => {
-      const next = current.map((record) => record.id === deliveryId ? { ...record, status } : record);
+      const next = current.map((record) => record.id === deliveryId ? {
+        ...record, status,
+        arrivedPickup: record.arrivedPickup || event === 'PartnerArrivedAtPickup',
+        arrivedDropoff: record.arrivedDropoff || event === 'PartnerArrivedAtDropoff',
+      } : record);
       if (next.some((record) => record.id === deliveryId)) {
         if (profile?.userId) void AsyncStorage.setItem(`routerunner.active.${profile.userId}`, JSON.stringify(next));
       }
@@ -140,7 +160,7 @@ export function DriverDashboard() {
     }
   };
 
-  const updateMilestone = async (delivery: ActiveDelivery, type: 'delivery.pickedup' | 'delivery.delivered') => {
+  const updateMilestone = async (delivery: ActiveDelivery, type: Milestone) => {
     setWorking(`${delivery.id}:${type}`);
     setError('');
     try {
@@ -148,8 +168,13 @@ export function DriverDashboard() {
         { type, delivery_id: delivery.id },
         (message) => message.type === 'delivery.milestone.updated' && message.delivery_id === delivery.id,
       );
-      const status = messageText(response, 'status') || (type === 'delivery.pickedup' ? 'PICKED_UP' : 'DELIVERED');
-      persistActive(activeDeliveries.map((record) => record.id === delivery.id ? { ...record, status } : record));
+      const status = messageText(response, 'status');
+      if (!status) throw new Error('The gateway did not confirm the delivery status.');
+      persistActive(activeDeliveries.map((record) => record.id === delivery.id ? {
+        ...record, status,
+        arrivedPickup: record.arrivedPickup || type === 'delivery.arrived_pickup',
+        arrivedDropoff: record.arrivedDropoff || type === 'delivery.arrived_dropoff',
+      } : record));
       if (type === 'delivery.delivered') {
         stopLocationSharing();
       }
@@ -218,6 +243,8 @@ export function DriverDashboard() {
           <Text style={styles.eyebrow}>DRIVER WORKSPACE</Text>
           <Text style={styles.pageTitle}>Ready when you are.</Text>
           <Text style={styles.pageSubtitle}>Offers are sent by dispatch in real time.</Text>
+          <Text style={styles.formHint}>Dispatch must activate your driver account and mark you available before offers can arrive. Registration alone does not enable offers.</Text>
+          <SecondaryButton title={locationSharing ? 'Stop sharing location' : 'Share location for matching'} onPress={() => locationSharing ? stopLocationSharing() : void startLocationSharing()} />
         </View>
 
         <View style={styles.connectionRow}>
@@ -301,23 +328,15 @@ export function DriverDashboard() {
                       </View>
                       {locationMessage ? <Text style={styles.locationStatus}>{locationMessage}</Text> : null}
                     </View>
-                    {delivery.status !== 'PICKED_UP' ? (
+                    {nextMilestone(delivery) ? (
                       <PrimaryButton
-                        title="Confirm pickup"
-                        onPress={() => void updateMilestone(delivery, 'delivery.pickedup')}
-                        loading={working === `${delivery.id}:delivery.pickedup`}
+                        title={nextMilestone(delivery)!.title}
+                        onPress={() => void updateMilestone(delivery, nextMilestone(delivery)!.type)}
+                        loading={working.startsWith(`${delivery.id}:`)}
                         disabled={socket.state !== 'connected'}
                         icon="bag-check-outline"
                       />
-                    ) : (
-                      <PrimaryButton
-                        title="Confirm delivery"
-                        onPress={() => void updateMilestone(delivery, 'delivery.delivered')}
-                        loading={working === `${delivery.id}:delivery.delivered`}
-                        disabled={socket.state !== 'connected'}
-                        icon="checkmark-done"
-                      />
-                    )}
+                    ) : null}
                     {socket.state !== 'connected' ? <Text style={styles.formHint}>Reconnect to dispatch to send delivery updates.</Text> : null}
                   </>
                 ) : (
