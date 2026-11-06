@@ -19,7 +19,7 @@ fi
 # Download dependencies for every Go service module.
 mapfile -d '' -t go_mod_files < <(
   find . \
-    -type d \( -name .git -o -name node_modules \) -prune -o \
+    -type d \( -name .git -o -name node_modules -o -name .migration-backup \) -prune -o \
     -type f -name go.mod -print0
 )
 
