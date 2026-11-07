@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+import { getDeliverySnapshot, setBaseUrl } from '@workspace/api-client-react';
+export type { DeliverySnapshot } from '@workspace/api-client-react';
 
 const GATEWAY_URL_KEY = 'routerunner.gateway-url';
 let activeGatewayUrl = process.env.EXPO_PUBLIC_ROUTERUNNER_GATEWAY_URL?.trim() ?? '';
@@ -168,6 +170,14 @@ function normalizeProfile(value: Record<string, unknown>): Profile {
 }
 
 export const gatewayApi = {
+  getDeliveries(token: string, signal?: AbortSignal) {
+    setBaseUrl(requireGatewayUrl());
+    return getDeliverySnapshot({
+      signal,
+      credentials: 'omit',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
   async startAuth(phone: string, deviceId: string) {
     return request<AuthStartResponse>('/api/mobile/auth/start', {
       method: 'POST',

@@ -138,6 +138,28 @@ host port is bound to loopback by the launcher; see
 
 ## Run
 
+### Delivery recovery
+
+`GET /api/deliveries` requires the same bearer session as mobile commands.
+The response is `{ "deliveries": [...] }`, a full replacement list of the
+authenticated customer's orders or the authenticated driver's assignments.
+Identity and role come from authentication and `profiles`, never query inputs.
+Other roles receive 403; authentication and database failures do not return an
+empty successful snapshot. Responses are marked `Cache-Control: no-store`.
+
+Each record includes `id`, `status`, `createdAt`, `pickup`, `dropoff`,
+`arrivedPickup`, and `arrivedDropoff`. Arrival flags come from persisted milestone
+audits in the same database statement as delivery status. Terminal deliveries
+remain in this snapshot so a client can reconcile completion missed offline;
+the driver dashboard removes them from active work.
+
+The mobile client replaces local delivery state on mount, on the
+`connection.established` acknowledgement (after gateway registration), after
+notifications, when foregrounded, and every 30 seconds. Events that arrive
+during a read cause another read instead of installing the older result.
+This is state-based missed-event recovery, not replay of every notification.
+Offer replay is not part of the delivery snapshot contract.
+
 ```sh
 go test ./...
 go run .

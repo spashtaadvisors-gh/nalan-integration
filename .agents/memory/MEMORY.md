@@ -1,2 +1,3 @@
 - [Product scope](product-scope.md) — user confirmed RouteRunner is backend-only; do not invent an existing website during migration.
 - [Expo browser storage](expo-browser-storage.md) — verify SecureStore web support; do not assume a browser polyfill exists.
+- [Delivery recovery](delivery-recovery.md) — replacement snapshots recover missed assignments and status-neutral arrival steps without an ordered event log.

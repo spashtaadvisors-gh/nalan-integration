@@ -5,7 +5,7 @@ import * as Location from 'expo-location';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BrandMark, Callout, Card, Pill, PrimaryButton, SecondaryButton } from '@/components/ui';
 import { useGatewaySocket, SocketMessage } from '@/hooks/useGatewaySocket';
-import { gatewayApi } from '@/services/gateway';
+import { DeliverySnapshot, gatewayApi } from '@/services/gateway';
 import { useAuth } from '@/contexts/AuthContext';
 import colors from '@/constants/colors';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -51,6 +51,7 @@ export function DriverDashboard() {
   const [offers, setOffers] = useState<OfferRecord[]>([]);
   const [activeDeliveries, setActiveDeliveries] = useState<ActiveDelivery[]>([]);
   const [recordsReady, setRecordsReady] = useState(false);
+  const [offersReady, setOffersReady] = useState(false);
   const [accepting, setAccepting] = useState('');
   const [working, setWorking] = useState('');
   const [error, setError] = useState('');
@@ -65,22 +66,23 @@ export function DriverDashboard() {
   }, [profile?.userId]);
 
   useEffect(() => {
+    setActiveDeliveries([]);
+    setOffers([]);
+    setRecordsReady(false);
+    setOffersReady(false);
     if (!profile?.userId) return;
     let active = true;
-    Promise.all([
-      AsyncStorage.getItem(`routerunner.offers.${profile.userId}`),
-      AsyncStorage.getItem(`routerunner.active.${profile.userId}`),
-    ]).then(([savedOffers, savedActive]) => {
+    AsyncStorage.getItem(`routerunner.offers.${profile.userId}`).then((savedOffers) => {
       if (!active) return;
-      if (savedOffers) setOffers(JSON.parse(savedOffers) as OfferRecord[]);
-      if (savedActive) setActiveDeliveries(JSON.parse(savedActive) as ActiveDelivery[]);
-    }).catch(() => {
-      if (active) {
-        setOffers([]);
-        setActiveDeliveries([]);
+      if (savedOffers) {
+        const saved = JSON.parse(savedOffers) as OfferRecord[];
+        setOffers((current) => [...current, ...saved.filter((offer) =>
+          !current.some((live) => live.offerId === offer.offerId))]);
       }
+    }).catch(() => {
+      // A storage failure must not discard offers received over the socket.
     }).finally(() => {
-      if (active) setRecordsReady(true);
+      if (active) setOffersReady(true);
     });
     return () => { active = false; };
   }, [profile?.userId]);
@@ -91,6 +93,7 @@ export function DriverDashboard() {
       const offerId = messageText(message, 'offerId', 'offer_id');
       const deliveryId = messageText(message, 'deliveryId', 'delivery_id');
       if (!offerId || !deliveryId) return;
+      setOffersReady(true);
       setOffers((current) => {
         const next = [{ offerId, deliveryId, expiresAt: messageText(message, 'expiresAt', 'expires_at') || undefined }, ...current.filter((item) => item.offerId !== offerId)];
         if (profile?.userId) void AsyncStorage.setItem(`routerunner.offers.${profile.userId}`, JSON.stringify(next));
@@ -121,7 +124,12 @@ export function DriverDashboard() {
     });
   }, [profile?.userId]);
 
-  const socket = useGatewaySocket(token, onSocketMessage);
+  const onSnapshot = useCallback((deliveries: DeliverySnapshot[]) => {
+    setActiveDeliveries(deliveries.filter((delivery) =>
+      !['DELIVERED', 'CANCELLED', 'FAILED'].includes(delivery.status)));
+    setRecordsReady(true);
+  }, []);
+  const socket = useGatewaySocket(token, onSocketMessage, onSnapshot);
 
   const stopLocationSharing = useCallback(() => {
     locationSubscription.current?.remove();
@@ -145,6 +153,7 @@ export function DriverDashboard() {
     setError('');
     try {
       const response = await gatewayApi.acceptOffer(token, offer.offerId);
+      socket.refresh();
       const deliveryId = response.delivery_id || offer.deliveryId;
       const next = [{ id: deliveryId, status: response.status || 'ASSIGNED' }, ...activeDeliveries.filter((item) => item.id !== deliveryId)];
       persistActive(next);
@@ -183,6 +192,7 @@ export function DriverDashboard() {
       setError(value instanceof Error ? value.message : 'Could not update this delivery.');
     } finally {
       setWorking('');
+      socket.refresh();
     }
   };
 
@@ -263,11 +273,12 @@ export function DriverDashboard() {
         </View>
 
         {error ? <Callout tone="error"><Text style={styles.calloutText}>{error}</Text></Callout> : null}
-        {socket.socketError && socket.state === 'reconnecting' ? <Callout><Text style={styles.calloutText}>{socket.socketError}</Text></Callout> : null}
+        {socket.socketError ? <Callout><Text style={styles.calloutText}>{socket.socketError}</Text></Callout> : null}
+        {tab === 'active' && socket.recoveryError ? <Callout tone="error"><Text style={styles.calloutText}>Delivery status could not be restored. {socket.recoveryError}</Text><SecondaryButton title="Retry recovery" onPress={socket.refresh} /></Callout> : null}
 
         {tab === 'offers' ? (
           <View style={styles.list}>
-            {!recordsReady ? <Text style={styles.emptyCopy}>Loading saved offers…</Text> : offers.length === 0 ? (
+            {!offersReady ? <Text style={styles.emptyCopy}>Loading saved offers…</Text> : offers.length === 0 ? (
               <Card style={styles.emptyCard}>
                 <View style={styles.emptyIcon}><Ionicons name="radio-outline" size={25} color={palette.primary} /></View>
                 <Text style={styles.emptyTitle}>No new offers</Text>
@@ -333,7 +344,7 @@ export function DriverDashboard() {
                         title={nextMilestone(delivery)!.title}
                         onPress={() => void updateMilestone(delivery, nextMilestone(delivery)!.type)}
                         loading={working.startsWith(`${delivery.id}:`)}
-                        disabled={socket.state !== 'connected'}
+                        disabled={socket.state !== 'connected' || socket.recovering || !!socket.recoveryError}
                         icon="bag-check-outline"
                       />
                     ) : null}

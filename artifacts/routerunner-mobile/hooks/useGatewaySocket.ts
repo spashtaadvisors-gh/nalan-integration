@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { GatewayError, createGatewaySocket } from '@/services/gateway';
+import { AppState } from 'react-native';
+import { DeliverySnapshot, GatewayError, createGatewaySocket, gatewayApi } from '@/services/gateway';
 
 export type SocketState = 'connecting' | 'connected' | 'reconnecting' | 'unsupported' | 'error';
 export type SocketMessage = Record<string, unknown>;
@@ -14,22 +15,62 @@ interface PendingCommand {
 export function useGatewaySocket(
   token: string | null,
   onMessage: (message: SocketMessage) => void,
+  onSnapshot: (deliveries: DeliverySnapshot[]) => void,
 ) {
   const [state, setState] = useState<SocketState>('connecting');
   const [socketError, setSocketError] = useState('');
   const socketRef = useRef<WebSocket | null>(null);
   const callbackRef = useRef(onMessage);
+  const snapshotRef = useRef(onSnapshot);
+  const [recoveryError, setRecoveryError] = useState('');
+  const [recovering, setRecovering] = useState(true);
+  const refreshRef = useRef<() => void>(() => {});
   const pendingRef = useRef(new Map<number, PendingCommand>());
   const nextIdRef = useRef(0);
 
   useEffect(() => {
     callbackRef.current = onMessage;
-  }, [onMessage]);
+    snapshotRef.current = onSnapshot;
+  }, [onMessage, onSnapshot]);
 
   useEffect(() => {
     if (!token) return;
     let active = true;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let fetching = false;
+    let dirty = false;
+    let controller: AbortController | undefined;
+    const recover = async () => {
+      if (!active) return;
+      if (fetching) { dirty = true; return; }
+      fetching = true;
+      setRecovering(true);
+      do {
+        dirty = false;
+        controller = new AbortController();
+        const timeout = setTimeout(() => controller?.abort(), 12000);
+        try {
+          const result = await gatewayApi.getDeliveries(token, controller.signal);
+          // An event received during this read requires a newer snapshot.
+          if (active && !dirty) {
+            snapshotRef.current(result.deliveries);
+            setRecoveryError('');
+          }
+        } catch (error) {
+          if (active) setRecoveryError(error instanceof Error ? error.message : 'Could not restore deliveries.');
+        } finally {
+          clearTimeout(timeout);
+        }
+      } while (active && dirty);
+      fetching = false;
+      if (active) setRecovering(false);
+    };
+    refreshRef.current = () => { void recover(); };
+    void recover();
+    const recoveryTimer = setInterval(() => void recover(), 30000);
+    const foreground = AppState.addEventListener('change', (next) => {
+      if (next === 'active') void recover();
+    });
 
     const rejectPending = (message: string) => {
       pendingRef.current.forEach((pending) => {
@@ -68,7 +109,9 @@ export function useGatewaySocket(
         } catch {
           return;
         }
+        if (!active || socketRef.current !== socket) return;
         callbackRef.current(message);
+        if (message.type !== 'error') void recover();
         const matched = Array.from(pendingRef.current.entries()).find(([, pending]) =>
           pending.matches(message) || message.type === 'error',
         );
@@ -97,6 +140,10 @@ export function useGatewaySocket(
     void connect();
     return () => {
       active = false;
+      controller?.abort();
+      clearInterval(recoveryTimer);
+      foreground.remove();
+      refreshRef.current = () => {};
       if (retryTimer) clearTimeout(retryTimer);
       rejectPending('The live connection was closed.');
       socketRef.current?.close();
@@ -128,5 +175,6 @@ export function useGatewaySocket(
     }
   }), []);
 
-  return { state, socketError, sendCommand };
+  const refresh = useCallback(() => refreshRef.current(), []);
+  return { state, socketError, sendCommand, recoveryError, recovering, refresh };
 }

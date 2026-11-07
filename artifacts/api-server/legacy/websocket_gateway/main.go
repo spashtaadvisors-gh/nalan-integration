@@ -702,6 +702,7 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 	mux.HandleFunc("POST /offers", g.serveNotification)
 	mux.HandleFunc("POST /delivery", g.serveNotification)
 	mux.HandleFunc("POST /api/deliveries", g.createDeliveryHTTP(db))
+mux.HandleFunc("GET /api/deliveries", g.deliverySnapshotHTTP(db))
 	mux.HandleFunc("POST /api/partners/me/offers/accept", g.acceptOfferHTTP(db))
 	authProxy := g.mobileAuthProxy
 	if authProxy == nil {

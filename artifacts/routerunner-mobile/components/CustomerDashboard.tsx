@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { BrandMark, Callout, Card, Pill, PrimaryButton, SecondaryButton, TextField } from '@/components/ui';
 import { useGatewaySocket, SocketMessage } from '@/hooks/useGatewaySocket';
-import { DeliveryRequest, DeliveryStop, gatewayApi } from '@/services/gateway';
+import { DeliveryRequest, DeliverySnapshot, DeliveryStop, gatewayApi } from '@/services/gateway';
 import { useAuth } from '@/contexts/AuthContext';
 import colors from '@/constants/colors';
 import {
@@ -91,20 +91,8 @@ export function CustomerDashboard() {
   }, [profile?.userId]);
 
   useEffect(() => {
-    if (!profile?.userId) return;
-    let active = true;
-    AsyncStorage.getItem(`routerunner.deliveries.${profile.userId}`)
-      .then((value) => {
-        if (!active) return;
-        if (value) setRecords(JSON.parse(value) as DeliveryRecord[]);
-      })
-      .catch(() => {
-        if (active) setRecords([]);
-      })
-      .finally(() => {
-        if (active) setHistoryReady(true);
-      });
-    return () => { active = false; };
+    setRecords([]);
+    setHistoryReady(false);
   }, [profile?.userId]);
 
   const onSocketMessage = useCallback((message: SocketMessage) => {
@@ -122,7 +110,15 @@ export function CustomerDashboard() {
     });
   }, [profile?.userId]);
 
-  const socket = useGatewaySocket(token, onSocketMessage);
+  const onSnapshot = useCallback((deliveries: DeliverySnapshot[]) => {
+    setRecords(deliveries.map((delivery) => ({
+      ...delivery,
+      status: delivery.status === 'ASSIGNED' && delivery.arrivedPickup ? 'AT_PICKUP'
+        : delivery.status === 'PICKED_UP' && delivery.arrivedDropoff ? 'AT_DROPOFF' : delivery.status,
+    })));
+    setHistoryReady(true);
+  }, []);
+  const socket = useGatewaySocket(token, onSocketMessage, onSnapshot);
 
   const getCurrentPosition = async () => {
     setLocating(true);
@@ -165,6 +161,7 @@ export function CustomerDashboard() {
     setBusy(true);
     try {
       const response = await gatewayApi.createDelivery(token, payload);
+      socket.refresh();
       if (!response.delivery_id) throw new Error('The gateway did not return a delivery ID.');
       const record: DeliveryRecord = {
         id: response.delivery_id,
@@ -213,6 +210,7 @@ export function CustomerDashboard() {
         {socket.state === 'reconnecting' || socket.state === 'error' ? (
           <Callout><Text style={styles.calloutText}>Reconnecting to live delivery updates…</Text></Callout>
         ) : null}
+        {socket.recoveryError ? <Callout tone="error"><Text style={styles.calloutText}>Delivery status could not be restored. {socket.recoveryError}</Text><SecondaryButton title="Retry recovery" onPress={socket.refresh} /></Callout> : null}
 
         {screen === 'new' ? (
           <View style={styles.form}>
