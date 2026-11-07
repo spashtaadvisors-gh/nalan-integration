@@ -257,7 +257,7 @@ func writeTestKey(t *testing.T, path string, key *ecdsa.PrivateKey) {
 }
 
 func TestCreateDeliveryRejectsNonCustomerBeforeDatabase(t *testing.T) {
-	service := api{}
+	service := api{authOffLocalMode: true}
 	request := httptest.NewRequest(http.MethodPost, "/delivery", strings.NewReader(validRequestBody))
 	request.Header.Set("X-User-Id", uuid.NewString())
 	request.Header.Set("X-User-Roles", "delivery_partner")
@@ -305,7 +305,7 @@ func TestRouterReturnsMethodNotAllowedForKnownRoutes(t *testing.T) {
 
 func TestCreateDeliveryWritesDeliveryAndOutboxInOneTransaction(t *testing.T) {
 	database, mock := newMockDatabase(t)
-	service := api{db: database}
+	service := api{db: database, authOffLocalMode: true}
 	sqlDatabase, err := database.DB()
 	if err != nil {
 		t.Fatalf("get mocked database connection: %v", err)
@@ -397,7 +397,7 @@ func TestPartnerMilestoneUpdatesDeliveryAndWritesOutboxAtomically(t *testing.T) 
 	request.Header.Set("X-User-Id", partnerID.String())
 	request.Header.Set("X-User-Roles", "delivery_partner")
 	response := httptest.NewRecorder()
-	newRouter(api{db: database}).ServeHTTP(response, request)
+	newRouter(api{db: database, authOffLocalMode: true}).ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
 	}
@@ -417,7 +417,7 @@ func TestPartnerMilestoneRequiresPartnerRole(t *testing.T) {
 	request.Header.Set("X-User-Id", uuid.NewString())
 	request.Header.Set("X-User-Roles", "customer")
 	response := httptest.NewRecorder()
-	newRouter(api{}).ServeHTTP(response, request)
+	newRouter(api{authOffLocalMode: true}).ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
 	}

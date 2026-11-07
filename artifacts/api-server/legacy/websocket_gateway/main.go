@@ -983,7 +983,7 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if messageType == websocket.TextMessage {
-			if err := g.handleMobileMessage(r.Context(), socket, identity, message); err != nil {
+			if err := g.handleMobileMessage(r.Context(), socket, currentIdentity, message); err != nil {
 				log.Printf("handle websocket message for connection %s: %v", record.ConnectionID, err)
 				break
 			}
@@ -1091,10 +1091,10 @@ func (g *gateway) handleMobileMessage(ctx context.Context, socket *websocket.Con
 
 func deliveryMilestoneEventType(messageType string) (string, bool) {
 	switch messageType {
-case "delivery.arrived_pickup":
-return "PartnerArrivedAtPickup", true
-case "delivery.arrived_dropoff":
-return "PartnerArrivedAtDropoff", true
+	case "delivery.arrived_pickup":
+		return "PartnerArrivedAtPickup", true
+	case "delivery.arrived_dropoff":
+		return "PartnerArrivedAtDropoff", true
 	case "delivery.pickedup", "delivery.picked_up":
 		return "ItemPickedUp", true
 	case "delivery.delivered":

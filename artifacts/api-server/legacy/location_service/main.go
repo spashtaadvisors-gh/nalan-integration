@@ -275,8 +275,7 @@ func (api locationAPI) updateLocation(w http.ResponseWriter, r *http.Request) {
 		PartnerID: partnerID, Latitude: *input.Latitude, Longitude: *input.Longitude,
 		Timestamp: time.Now().UTC(),
 	}
-	err = api.store.Upsert(ctx, location)
-	if err != nil {
+	if err := api.store.Upsert(ctx, location); err != nil {
 		log.Printf("upsert partner location partner_id=%s: %v", partnerID, err)
 		writeLocationError(w, http.StatusServiceUnavailable, "could not update partner location")
 		return

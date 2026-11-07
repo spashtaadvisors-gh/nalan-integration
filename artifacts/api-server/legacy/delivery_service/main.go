@@ -663,6 +663,13 @@ func newServerTLSConfig(value settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load delivery service TLS certificate and key: %w", err)
 	}
+	config := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCertificate},
+	}
+	if !value.internalMTLSEnabled {
+		return config, nil
+	}
 	caPEM, err := os.ReadFile(value.gatewayCAFile)
 	if err != nil {
 		return nil, fmt.Errorf("read gateway client CA file: %w", err)
@@ -671,21 +678,18 @@ func newServerTLSConfig(value settings) (*tls.Config, error) {
 	if !clientCAs.AppendCertsFromPEM(caPEM) {
 		return nil, errors.New("gateway client CA file contains no valid certificates")
 	}
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS12,
-		Certificates: []tls.Certificate{serverCertificate},
-		ClientCAs:    clientCAs,
-		ClientAuth:   tls.RequireAndVerifyClientCert,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return errors.New("gateway client certificate is required")
-			}
-			if err := state.PeerCertificates[0].VerifyHostname(value.gatewayDNSName); err != nil {
-				return fmt.Errorf("gateway client certificate must identify %q: %w", value.gatewayDNSName, err)
-			}
-			return nil
-		},
-	}, nil
+	config.ClientCAs = clientCAs
+	config.ClientAuth = tls.RequireAndVerifyClientCert
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		if len(state.PeerCertificates) == 0 {
+			return errors.New("gateway client certificate is required")
+		}
+		if err := state.PeerCertificates[0].VerifyHostname(value.gatewayDNSName); err != nil {
+			return fmt.Errorf("gateway client certificate must identify %q: %w", value.gatewayDNSName, err)
+		}
+		return nil
+	}
+	return config, nil
 }
 
 func openDatabase(databaseURL string) (*gorm.DB, error) {

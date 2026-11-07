@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func TestDeliveryHTTPClientDoesNotVerifyServerCertificateOrPresentClientCertificate(t *testing.T) {
+func TestDeliveryHTTPClientVerifiesServerAndDoesNotPresentClientCertificate(t *testing.T) {
 	presentedCertificates := -1
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		presentedCertificates = len(r.TLS.PeerCertificates)
@@ -21,8 +22,20 @@ func TestDeliveryHTTPClientDoesNotVerifyServerCertificateOrPresentClientCertific
 	}))
 	defer server.Close()
 
-	client := newDeliveryHTTPClient(settings{deliveryServiceURL: server.URL})
+	client, err := newDeliveryHTTPClient(settings{
+		deliveryServiceURL: server.URL,
+		authOffLocalMode:   true,
+	})
+	if err != nil {
+		t.Fatalf("create delivery HTTP client: %v", err)
+	}
 	defer client.client.CloseIdleConnections()
+	serverTransport := server.Client().Transport.(*http.Transport)
+	clientTransport := client.client.Transport.(*http.Transport)
+	clientTransport.TLSClientConfig = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    serverTransport.TLSClientConfig.RootCAs,
+	}
 
 	status, _, err := client.CreateDelivery(context.Background(), "user-id", json.RawMessage(`{}`))
 	if err != nil {
@@ -38,7 +51,9 @@ func TestDeliveryHTTPClientDoesNotVerifyServerCertificateOrPresentClientCertific
 
 func TestNotificationEndpointDoesNotRequireClientCertificate(t *testing.T) {
 	gateway := newGateway(&fakeAuthenticator{}, newFakeRegistry(), nil)
+	gateway.notificationServiceToken = "test-notification-token"
 	request := httptest.NewRequest(http.MethodPost, "/offers", strings.NewReader(`{}`))
+	request.Header.Set("Authorization", "Bearer test-notification-token")
 	response := httptest.NewRecorder()
 
 	gateway.serveNotification(response, request)
@@ -467,9 +482,9 @@ func TestWebSocketDeliveryMilestonesCallDeliveryService(t *testing.T) {
 		eventType   string
 		status      string
 	}{
-{"delivery.arrived_pickup", "PartnerArrivedAtPickup", "ASSIGNED"},
-{"delivery.pickedup", "ItemPickedUp", "PICKED_UP"},
-{"delivery.arrived_dropoff", "PartnerArrivedAtDropoff", "PICKED_UP"},
+		{"delivery.arrived_pickup", "PartnerArrivedAtPickup", "ASSIGNED"},
+		{"delivery.pickedup", "ItemPickedUp", "PICKED_UP"},
+		{"delivery.arrived_dropoff", "PartnerArrivedAtDropoff", "PICKED_UP"},
 		{"delivery.delivered", "ItemDelivered", "DELIVERED"},
 	} {
 		deliveryService.body = []byte(`{"delivery_id":"` + deliveryID +
