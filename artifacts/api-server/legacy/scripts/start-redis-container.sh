@@ -15,6 +15,7 @@ main() {
     --name "$container_name" \
     --network "$network" \
     --restart unless-stopped \
+    --volume routerunner-redis-data:/data \
     "$image"
 }
 

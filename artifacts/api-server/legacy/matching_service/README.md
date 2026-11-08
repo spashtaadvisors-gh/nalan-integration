@@ -36,16 +36,54 @@ exposes these as `/api/partners/me/availability`, derives the partner ID from th
 authenticated session, and requires a driver profile.
 
 Availability persists in the shared Redis set across mobile sessions and service
-restarts; it is not local device state. Redis persistence/backups must be enabled
-by the deployment to retain it across Redis data loss. An absent member defaults
-to unavailable. Matching rechecks the set under a partner row lock before writing
-offers; availability writes take the same lock. Other services must not write
-this set directly. The gateway also suppresses queued offer notifications while
-unavailable. Existing offers remain accept-able until expiry; active deliveries,
+restarts; it is not local device state. The Redis image enables append-only file
+(AOF) persistence with `appendfsync everysec`, and both supported launch paths
+mount the `routerunner-redis-data` Docker volume at `/data`:
+
+- Compose mounts the named volume on its `redis` service.
+- `scripts/start-redis-container.sh` mounts the same volume when recreating the
+  standalone Redis container.
+
+Replacing the Redis container preserves the volume. Do not remove
+`routerunner-redis-data` or use `docker compose down --volumes` when retaining
+availability is required. The volume does not protect against host or disk loss;
+back up the volume or its Redis data using the deployment's backup process.
+
+### Verify Redis recovery
+
+Run this check in a staging environment with a synthetic partner UUID, not with a
+real driver's ID. For Compose, seed the set, recreate Redis, and confirm the
+member remains present:
+
+```sh
+TEST_PARTNER_ID=00000000-0000-4000-8000-000000000001
+docker compose exec -T redis redis-cli CONFIG GET appendonly
+docker compose exec -T redis redis-cli CONFIG GET appendfsync
+docker compose exec -T redis redis-cli SADD available-partners "$TEST_PARTNER_ID"
+docker compose up -d --force-recreate redis
+docker compose exec -T redis redis-cli SISMEMBER available-partners "$TEST_PARTNER_ID"
+docker compose exec -T redis redis-cli SREM available-partners "$TEST_PARTNER_ID"
+```
+
+The final `SISMEMBER` must return `1`; `appendonly` must be `yes` and
+`appendfsync` must be `everysec`. For the standalone deployment, use
+`docker exec redis redis-cli` for the Redis commands, remove/recreate the
+container with `docker rm -f redis` followed by `scripts/start-redis-container.sh`,
+then check `SISMEMBER` and remove the synthetic member.
+
+If a volume is lost or AOF recovery cannot restore the set, availability is not
+reconstructed from account/profile state: a missing set member is unavailable
+until the driver explicitly opts in again. Matching excludes missing members
+from new offers; availability reads or writes that cannot reach Redis fail
+closed. The gateway acknowledges and discards queued offer notifications when
+availability cannot be confirmed, with an operational log rather than blocking
+the ordered notification consumer. Delivery-progress notifications bypass
+availability checks.
+
+Matching rechecks the set under a partner row lock before writing offers;
+availability writes take the same lock. Other services must not write this set
+directly. Existing offers remain acceptable until expiry; active deliveries,
 account activation, ratings, and location sharing are not changed by this control.
-If matching availability cannot be checked, the gateway acknowledges and discards
-the offer notification with an operational log rather than blocking the ordered
-notification consumer. Delivery-progress notifications bypass availability checks.
 
 `POST /offers` accepts requests only over mutual TLS from the websocket
 gateway by default. The local Docker launcher uses plain HTTP on the private

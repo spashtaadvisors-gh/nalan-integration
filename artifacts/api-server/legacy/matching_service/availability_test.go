@@ -57,6 +57,7 @@ func TestAvailabilityPersistenceAndActivation(t *testing.T) {
 		{"inactive", "SUSPENDED", `{"isAvailable":true}`, false, false, 403, false},
 		{"inactive can disable", "SUSPENDED", `{"isAvailable":false}`, true, false, 200, false},
 		{"read saved", "ACTIVE", "", true, false, 200, true},
+{"missing entry defaults unavailable", "ACTIVE", "", false, false, 200, false},
 		{"redis failure", "ACTIVE", `{"isAvailable":false}`, true, true, 503, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

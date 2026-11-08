@@ -13,6 +13,8 @@ services:
       context: .
       dockerfile: Docker/redis.Dockerfile
     restart: unless-stopped
+    volumes:
+      - redis-data:/data
     networks:
       - routerunner-net
 
@@ -325,3 +327,7 @@ networks:
   routerunner-net:
     name: routerunner-net
     driver: bridge
+
+volumes:
+  redis-data:
+    name: routerunner-redis-data
