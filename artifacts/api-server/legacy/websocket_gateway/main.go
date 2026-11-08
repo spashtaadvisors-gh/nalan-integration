@@ -703,11 +703,12 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 	mux.HandleFunc("POST /offers", g.serveNotification)
 	mux.HandleFunc("POST /delivery", g.serveNotification)
 	mux.HandleFunc("POST /api/deliveries", g.createDeliveryHTTP(db))
-mux.HandleFunc("GET /api/deliveries", g.deliverySnapshotHTTP(db))
+	mux.HandleFunc("GET /api/deliveries", g.deliverySnapshotHTTP(db))
+	mux.HandleFunc("GET /api/deliveries/history", g.deliveryHistoryHTTP(db))
 	mux.HandleFunc("GET /api/partners/me/offers", g.offerSnapshotHTTP(db))
 	mux.HandleFunc("POST /api/partners/me/offers/accept", g.acceptOfferHTTP(db))
-mux.HandleFunc("GET /api/partners/me/availability", g.availabilityHTTP(db))
-mux.HandleFunc("PUT /api/partners/me/availability", g.availabilityHTTP(db))
+	mux.HandleFunc("GET /api/partners/me/availability", g.availabilityHTTP(db))
+	mux.HandleFunc("PUT /api/partners/me/availability", g.availabilityHTTP(db))
 	authProxy := g.mobileAuthProxy
 	if authProxy == nil {
 		authProxy = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -816,15 +817,15 @@ func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "connection is not owned by this gateway", http.StatusNotFound)
 		return
 	}
-// Queued offers can arrive after a driver went unavailable. Fail closed for
-// offers only; assignment and delivery progress notifications must still pass.
-var event struct {
+	// Queued offers can arrive after a driver went unavailable. Fail closed for
+	// offers only; assignment and delivery progress notifications must still pass.
+	var event struct {
 EventType string `json:"eventType"`
 EventTypeSnake string `json:"event_type"`
 Type string `json:"type"`
-}
-_ = json.Unmarshal(request.Message, &event)
-if event.EventType == "OfferSentToPartner" || event.EventTypeSnake == "OfferSentToPartner" || event.Type == "offer.sent" {
+	}
+	_ = json.Unmarshal(request.Message, &event)
+	if event.EventType == "OfferSentToPartner" || event.EventTypeSnake == "OfferSentToPartner" || event.Type == "offer.sent" {
 if g.matchingAvailability == nil {
 log.Printf("discarding offer notification: matching availability client unavailable")
 w.WriteHeader(http.StatusAccepted)
@@ -843,7 +844,7 @@ if !availability.IsAvailable {
 w.WriteHeader(http.StatusAccepted)
 return
 }
-}
+	}
 	g.mu.Lock()
 	socket := g.connections[request.ConnectionID]
 	g.mu.Unlock()

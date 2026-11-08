@@ -20,9 +20,11 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  DeliveryHistoryResponse,
   DeliverySnapshotResponse,
   DriverAvailability,
   DriverAvailabilityInput,
+  GetDeliveryHistoryParams,
   HealthStatus
 } from './api.schemas';
 
@@ -215,8 +217,8 @@ export const getGetDeliverySnapshotUrl = () => {
 }
 
 /**
- * Full replacement snapshot scoped to the authenticated customer or assigned driver. Includes terminal status and audited arrival steps.
- * @summary Recover owned deliveries from the Go gateway
+ * Complete, unpaginated replacement snapshot of active deliveries owned by the authenticated customer or assigned driver. Terminal deliveries are omitted so they cannot remain active locally.
+ * @summary Recover all active deliveries from the Go gateway
  */
 export const getDeliverySnapshot = async ( options?: Parameters<typeof customFetch>[1]): Promise<DeliverySnapshotResponse> => {
 
@@ -263,7 +265,7 @@ export type GetDeliverySnapshotQueryError = ErrorType<void>
 
 
 /**
- * @summary Recover owned deliveries from the Go gateway
+ * @summary Recover all active deliveries from the Go gateway
  */
 
 export function useGetDeliverySnapshot<TData = Awaited<ReturnType<typeof getDeliverySnapshot>>, TError = ErrorType<void>>(
@@ -272,6 +274,91 @@ export function useGetDeliverySnapshot<TData = Awaited<ReturnType<typeof getDeli
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getGetDeliverySnapshotQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetDeliveryHistoryUrl = (params?: GetDeliveryHistoryParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/deliveries/history?${stringifiedParams}` : `/api/deliveries/history`
+}
+
+/**
+ * Keyset-paginated delivery history for the authenticated customer or assigned driver. Use nextCursor to request the next page; this endpoint does not replace active-delivery recovery.
+ * @summary Load a bounded page of delivery history
+ */
+export const getDeliveryHistory = async (params?: GetDeliveryHistoryParams, options?: Parameters<typeof customFetch>[1]): Promise<DeliveryHistoryResponse> => {
+
+  return customFetch<DeliveryHistoryResponse>(getGetDeliveryHistoryUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetDeliveryHistoryQueryKey = (params?: GetDeliveryHistoryParams,) => {
+    return [
+    `/api/deliveries/history`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetDeliveryHistoryQueryOptions = <TData = Awaited<ReturnType<typeof getDeliveryHistory>>, TError = ErrorType<void>>(params?: GetDeliveryHistoryParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDeliveryHistory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetDeliveryHistoryQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getDeliveryHistory>>> = ({ signal }) => getDeliveryHistory(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getDeliveryHistory>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetDeliveryHistoryQueryResult = NonNullable<Awaited<ReturnType<typeof getDeliveryHistory>>>
+export type GetDeliveryHistoryQueryError = ErrorType<void>
+
+
+/**
+ * @summary Load a bounded page of delivery history
+ */
+
+export function useGetDeliveryHistory<TData = Awaited<ReturnType<typeof getDeliveryHistory>>, TError = ErrorType<void>>(
+ params?: GetDeliveryHistoryParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getDeliveryHistory>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetDeliveryHistoryQueryOptions(params,options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

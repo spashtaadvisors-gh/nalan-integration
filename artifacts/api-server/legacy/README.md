@@ -71,6 +71,8 @@ same terminal for all subsequent commands.
    PSQL_DATABASE_URL="${DATABASE_URL/postgresql+asyncpg/postgresql}"
    psql "$PSQL_DATABASE_URL" -f sql/postgres-ddl.sql
    ```
+    Existing databases should apply `sql/delivery-history-indexes.sql` to add
+    the keyset history and active-delivery recovery indexes.
 
 3. **Create certificates and the Kafka keystore** if you do not already have
    them. Use the same directory for all generated certificates so the

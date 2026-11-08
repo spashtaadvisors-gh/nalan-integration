@@ -25,8 +25,8 @@ export const SetDriverAvailabilityResponse = zod.object({
 
 
 /**
- * Full replacement snapshot scoped to the authenticated customer or assigned driver. Includes terminal status and audited arrival steps.
- * @summary Recover owned deliveries from the Go gateway
+ * Complete, unpaginated replacement snapshot of active deliveries owned by the authenticated customer or assigned driver. Terminal deliveries are omitted so they cannot remain active locally.
+ * @summary Recover all active deliveries from the Go gateway
  */
 export const GetDeliverySnapshotResponse = zod.object({
   "deliveries": zod.array(zod.object({
@@ -60,6 +60,56 @@ export const GetDeliverySnapshotResponse = zod.object({
 })
 })
 }))
+})
+
+
+/**
+ * Keyset-paginated delivery history for the authenticated customer or assigned driver. Use nextCursor to request the next page; this endpoint does not replace active-delivery recovery.
+ * @summary Load a bounded page of delivery history
+ */
+export const getDeliveryHistoryQueryLimitDefault = 25;
+export const getDeliveryHistoryQueryLimitMax = 100;
+
+
+
+export const GetDeliveryHistoryQueryParams = zod.object({
+  "cursor": zod.coerce.string().optional(),
+  "limit": zod.coerce.number().int().min(1).max(getDeliveryHistoryQueryLimitMax).default(getDeliveryHistoryQueryLimitDefault)
+})
+
+export const GetDeliveryHistoryResponse = zod.object({
+  "deliveries": zod.array(zod.object({
+  "id": zod.string().uuid(),
+  "status": zod.string(),
+  "createdAt": zod.string(),
+  "arrivedPickup": zod.boolean(),
+  "arrivedDropoff": zod.boolean(),
+  "pickup": zod.object({
+  "contactName": zod.string(),
+  "contactPhone": zod.string(),
+  "address": zod.object({
+  "line1": zod.string(),
+  "city": zod.string(),
+  "postalCode": zod.string(),
+  "country": zod.string(),
+  "latitude": zod.number(),
+  "longitude": zod.number()
+})
+}),
+  "dropoff": zod.object({
+  "contactName": zod.string(),
+  "contactPhone": zod.string(),
+  "address": zod.object({
+  "line1": zod.string(),
+  "city": zod.string(),
+  "postalCode": zod.string(),
+  "country": zod.string(),
+  "latitude": zod.number(),
+  "longitude": zod.number()
+})
+})
+})),
+  "nextCursor": zod.string().nullable()
 })
 
 

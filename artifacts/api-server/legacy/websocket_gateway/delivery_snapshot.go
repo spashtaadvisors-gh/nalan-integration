@@ -24,8 +24,9 @@ FROM (
     'address', jsonb_build_object('line1', d.dropoff_line1, 'city', d.dropoff_city, 'postalCode', COALESCE(d.dropoff_postal_code, ''), 'country', d.dropoff_country, 'latitude', d.dropoff_latitude, 'longitude', d.dropoff_longitude))
  ) AS record
  FROM deliveries d
- WHERE ($2 = 'customer' AND d.customer_user_id = $1::uuid)
-    OR ($2 = 'driver' AND d.partner_user_id = $1::uuid)
+  WHERE (($2 = 'customer' AND d.customer_user_id = $1::uuid)
+      OR ($2 = 'driver' AND d.partner_user_id = $1::uuid))
+    AND lower(d.status) NOT IN ('delivered', 'cancelled', 'failed')
 ) owned`
 
 func (g *gateway) deliverySnapshotHTTP(database *sql.DB) http.HandlerFunc {

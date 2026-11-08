@@ -50,17 +50,54 @@ paths:
     get:
       operationId: getDeliverySnapshot
       tags: [deliveries]
-      summary: Recover owned deliveries from the Go gateway
-      description: Full replacement snapshot scoped to the authenticated customer or assigned driver. Includes terminal status and audited arrival steps.
+      summary: Recover all active deliveries from the Go gateway
+      description: Complete, unpaginated replacement snapshot of active deliveries owned by the authenticated customer or assigned driver. Terminal deliveries are omitted so they cannot remain active locally.
       security:
         - bearerAuth: []
       responses:
         "200":
-          description: Owned deliveries, newest first
+          description: All active deliveries, newest first
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/DeliverySnapshotResponse"
+        "401":
+          description: Missing, expired, or revoked session
+        "403":
+          description: Customer or driver profile required
+        "503":
+          description: Authentication or database unavailable
+  /deliveries/history:
+    get:
+      operationId: getDeliveryHistory
+      tags: [deliveries]
+      summary: Load a bounded page of delivery history
+      description: Keyset-paginated delivery history for the authenticated customer or assigned driver. Use nextCursor to request the next page; this endpoint does not replace active-delivery recovery.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        "200":
+          description: One history page and an optional continuation cursor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeliveryHistoryResponse"
+        "400":
+          description: Invalid cursor or page size
         "401":
           description: Missing, expired, or revoked session
         "403":
@@ -106,6 +143,16 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DeliverySnapshot"
+    DeliveryHistoryResponse:
+      type: object
+      required: [deliveries, nextCursor]
+      properties:
+        deliveries:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeliverySnapshot"
+        nextCursor:
+          type: ["string", "null"]
     DeliverySnapshot:
       type: object
       required: [id, status, createdAt, arrivedPickup, arrivedDropoff, pickup, dropoff]

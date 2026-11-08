@@ -1,8 +1,7 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as Location from 'expo-location';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { BrandMark, Callout, Card, Pill, PrimaryButton, SecondaryButton, TextField } from '@/components/ui';
 import { useGatewaySocket, SocketMessage } from '@/hooks/useGatewaySocket';
@@ -76,6 +75,11 @@ export function CustomerDashboard() {
   const [screen, setScreen] = useState<Screen>('new');
   const [records, setRecords] = useState<DeliveryRecord[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [nextHistoryCursor, setNextHistoryCursor] = useState<string | null>(null);
+  const historyRequest = useRef(0);
+  const historyLoaded = useRef(false);
   const [pickup, setPickup] = useState(() => blankStop(profile?.displayName, profile?.phone));
   const [dropoff, setDropoff] = useState(() => blankStop());
   const [busy, setBusy] = useState(false);
@@ -83,17 +87,37 @@ export function CustomerDashboard() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  const persistRecords = useCallback((next: DeliveryRecord[]) => {
-    setRecords(next);
-    if (profile?.userId) {
-      void AsyncStorage.setItem(`routerunner.deliveries.${profile.userId}`, JSON.stringify(next));
+  const loadHistoryPage = useCallback(async (cursor: string | undefined) => {
+    if (!token) return;
+    const requestId = ++historyRequest.current;
+    setHistoryLoading(true);
+    setHistoryError('');
+    try {
+      const page = await gatewayApi.getDeliveryHistory(token, { cursor, limit: 25 });
+      if (historyRequest.current !== requestId) return;
+      setRecords((current) => mergeRecords(current, page.deliveries));
+      setNextHistoryCursor(page.nextCursor);
+      historyLoaded.current = true;
+    } catch (value) {
+      if (historyRequest.current !== requestId) return;
+      setHistoryError(value instanceof Error ? value.message : 'Could not load delivery history.');
+    } finally {
+      if (historyRequest.current === requestId) {
+        setHistoryReady(true);
+        setHistoryLoading(false);
+      }
     }
-  }, [profile?.userId]);
+  }, [token]);
 
   useEffect(() => {
+    historyRequest.current += 1;
+    historyLoaded.current = false;
     setRecords([]);
     setHistoryReady(false);
-  }, [profile?.userId]);
+    setHistoryError('');
+    setNextHistoryCursor(null);
+    void loadHistoryPage(undefined);
+  }, [loadHistoryPage, profile?.userId]);
 
   const onSocketMessage = useCallback((message: SocketMessage) => {
     const type = readText(message, 'eventType', 'type');
@@ -102,22 +126,19 @@ export function CustomerDashboard() {
       (type === 'delivery.milestone.updated' ? readText(message, 'status') : '');
     if (!id || !status) return;
     setRecords((current) => {
-      const next = current.map((record) => record.id === id ? { ...record, status } : record);
-      if (next.some((record) => record.id === id)) {
-        if (profile?.userId) void AsyncStorage.setItem(`routerunner.deliveries.${profile.userId}`, JSON.stringify(next));
-      }
-      return next;
+      return current.map((record) => record.id === id ? { ...record, status } : record);
     });
-  }, [profile?.userId]);
+  }, []);
 
   const onSnapshot = useCallback((deliveries: DeliverySnapshot[]) => {
-    setRecords(deliveries.map((delivery) => ({
+    const activeRecords = deliveries.map((delivery) => ({
       ...delivery,
       status: delivery.status === 'ASSIGNED' && delivery.arrivedPickup ? 'AT_PICKUP'
         : delivery.status === 'PICKED_UP' && delivery.arrivedDropoff ? 'AT_DROPOFF' : delivery.status,
-    })));
-    setHistoryReady(true);
-  }, []);
+    }));
+    setRecords((current) => mergeRecords(current, activeRecords));
+    if (historyLoaded.current) void loadHistoryPage(undefined);
+  }, [loadHistoryPage]);
   const socket = useGatewaySocket(token, onSocketMessage, onSnapshot);
 
   const getCurrentPosition = async () => {
@@ -170,7 +191,8 @@ export function CustomerDashboard() {
         pickup: payload.pickup,
         dropoff: payload.dropoff,
       };
-      persistRecords([record, ...records]);
+      setRecords((current) => mergeRecords(current, [record]));
+      void loadHistoryPage(undefined);
       setSuccess(`Delivery ${shortId(record.id)} was created.`);
       setScreen('history');
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -235,6 +257,7 @@ export function CustomerDashboard() {
         ) : (
           <View style={styles.history}>
             {success ? <Callout tone="success"><Text style={styles.calloutText}>{success}</Text></Callout> : null}
+            {historyError ? <Callout tone="error"><Text style={styles.calloutText}>{historyError}</Text><SecondaryButton title="Retry history" onPress={() => void loadHistoryPage(undefined)} /></Callout> : null}
             {!historyReady ? <ActivityIndicator color={palette.primary} style={{ marginTop: 24 }} /> : records.length === 0 ? (
               <Card style={styles.emptyCard}>
                 <View style={styles.emptyIcon}><Ionicons name="cube-outline" size={26} color={palette.primary} /></View>
@@ -255,6 +278,14 @@ export function CustomerDashboard() {
                 <AddressRow icon="location-outline" label="DROP-OFF" stop={record.dropoff} last />
               </Card>
             ))}
+            {historyReady && records.length > 0 && nextHistoryCursor ? (
+              <SecondaryButton
+                title={historyLoading ? 'Loading history…' : 'Load older deliveries'}
+                onPress={() => {
+                  if (!historyLoading) void loadHistoryPage(nextHistoryCursor);
+                }}
+              />
+            ) : null}
           </View>
         )}
       </KeyboardAwareScrollViewCompat>
@@ -355,6 +386,12 @@ function toRequest(pickup: StopDraft, dropoff: StopDraft): DeliveryRequest | nul
 
 function shortId(value: string) {
   return value.length > 12 ? `${value.slice(0, 8)}…${value.slice(-3)}` : value;
+}
+
+function mergeRecords(current: DeliveryRecord[], incoming: DeliveryRecord[]) {
+  const recordsById = new Map(current.map((record) => [record.id, record]));
+  for (const record of incoming) recordsById.set(record.id, record);
+  return [...recordsById.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
 const styles = StyleSheet.create({

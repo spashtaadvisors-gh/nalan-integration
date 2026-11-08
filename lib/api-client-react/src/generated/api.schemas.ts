@@ -43,7 +43,22 @@ export interface DeliverySnapshotResponse {
   deliveries: DeliverySnapshot[];
 }
 
+export interface DeliveryHistoryResponse {
+  deliveries: DeliverySnapshot[];
+  /** @nullable */
+  nextCursor: string | null;
+}
+
 export interface HealthStatus {
   status: string;
 }
+
+export type GetDeliveryHistoryParams = {
+cursor?: string;
+/**
+ * @minimum 1
+ * @maximum 100
+ */
+limit?: number;
+};
 

@@ -59,14 +59,14 @@ test('cold start restores deliveries with no locally received event', async () =
   h.close();
 });
 
-test('connection acknowledgement and foreground recover missed terminal state', async () => {
+test('connection acknowledgement and foreground remove missed terminal assignments', async () => {
   const h = harness();
   h.requests[0].resolve({ deliveries: [{ id: 'owned', status: 'ASSIGNED' }] });
   await tick();
   h.socket.onmessage({ data: JSON.stringify({ type: 'connection.established' }) });
-  h.requests[1].resolve({ deliveries: [{ id: 'owned', status: 'DELIVERED' }] });
+  h.requests[1].resolve({ deliveries: [] });
   await tick();
-  assert.equal(h.snapshots.at(-1)[0].status, 'DELIVERED');
+  assert.deepEqual(h.snapshots.at(-1), []);
   h.foreground();
   h.requests[2].resolve({ deliveries: [] });
   await tick();

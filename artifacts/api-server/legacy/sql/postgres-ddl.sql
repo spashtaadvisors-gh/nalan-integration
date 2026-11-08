@@ -252,6 +252,12 @@ CREATE TABLE deliveries (
 
 CREATE INDEX idx_deliveries_customer ON deliveries(customer_user_id);
 CREATE INDEX idx_deliveries_partner ON deliveries(partner_user_id);
+CREATE INDEX idx_deliveries_customer_history ON deliveries(customer_user_id, created_at DESC, delivery_id DESC);
+CREATE INDEX idx_deliveries_partner_history ON deliveries(partner_user_id, created_at DESC, delivery_id DESC);
+CREATE INDEX idx_deliveries_customer_active ON deliveries(customer_user_id, created_at DESC, delivery_id DESC)
+    WHERE lower(status) NOT IN ('delivered', 'cancelled', 'failed');
+CREATE INDEX idx_deliveries_partner_active ON deliveries(partner_user_id, created_at DESC, delivery_id DESC)
+    WHERE lower(status) NOT IN ('delivered', 'cancelled', 'failed');
 CREATE INDEX idx_deliveries_status ON deliveries(status);
 CREATE INDEX idx_deliveries_requested_at ON deliveries(requested_at);
 CREATE INDEX idx_deliveries_app_customer ON deliveries(customer_id);

@@ -1,7 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import { getDeliverySnapshot, setBaseUrl } from '@workspace/api-client-react';
-export type { DeliverySnapshot } from '@workspace/api-client-react';
+import {
+  getDeliveryHistory as fetchDeliveryHistory,
+  getDeliverySnapshot,
+  setBaseUrl,
+} from '@workspace/api-client-react';
+export type { DeliveryHistoryResponse, DeliverySnapshot } from '@workspace/api-client-react';
 
 const GATEWAY_URL_KEY = 'routerunner.gateway-url';
 let activeGatewayUrl = process.env.EXPO_PUBLIC_ROUTERUNNER_GATEWAY_URL?.trim() ?? '';
@@ -181,6 +185,14 @@ export const gatewayApi = {
   getDeliveries(token: string, signal?: AbortSignal) {
     setBaseUrl(requireGatewayUrl());
     return getDeliverySnapshot({
+      signal,
+      credentials: 'omit',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+  getDeliveryHistory(token: string, params: { cursor?: string; limit?: number }, signal?: AbortSignal) {
+    setBaseUrl(requireGatewayUrl());
+    return fetchDeliveryHistory(params, {
       signal,
       credentials: 'omit',
       headers: { Authorization: `Bearer ${token}` },

@@ -6,10 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from './deliveryHistoryResponse';
 export * from './deliverySnapshot';
 export * from './deliverySnapshotAddress';
 export * from './deliverySnapshotResponse';
 export * from './deliverySnapshotStop';
 export * from './driverAvailability';
 export * from './driverAvailabilityInput';
+export * from './getDeliveryHistoryParams';
 export * from './healthStatus';

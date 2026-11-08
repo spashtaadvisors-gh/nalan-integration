@@ -50,6 +50,10 @@ function isOfferCurrent(offer: OfferRecord) {
   return !offer.expiresAt || Date.parse(offer.expiresAt) > Date.now();
 }
 
+function isTerminalDeliveryStatus(status: string) {
+  return ['DELIVERED', 'CANCELLED', 'FAILED'].includes(status.toUpperCase());
+}
+
 export function DriverDashboard() {
   const { token, profile, signOut } = useAuth();
   const [tab, setTab] = useState<'offers' | 'active'>('offers');
@@ -113,12 +117,14 @@ export function DriverDashboard() {
             : '';
     if (!deliveryId || !status) return;
     setActiveDeliveries((current) => {
-      const next = current.map((record) => record.id === deliveryId ? {
-        ...record, status,
-        arrivedPickup: record.arrivedPickup || event === 'PartnerArrivedAtPickup',
-        arrivedDropoff: record.arrivedDropoff || event === 'PartnerArrivedAtDropoff',
-      } : record);
-      if (next.some((record) => record.id === deliveryId)) {
+      const next = isTerminalDeliveryStatus(status)
+        ? current.filter((record) => record.id !== deliveryId)
+        : current.map((record) => record.id === deliveryId ? {
+          ...record, status,
+          arrivedPickup: record.arrivedPickup || event === 'PartnerArrivedAtPickup',
+          arrivedDropoff: record.arrivedDropoff || event === 'PartnerArrivedAtDropoff',
+        } : record);
+      if (next.length !== current.length || next.some((record, index) => record !== current[index])) {
         if (profile?.userId) void AsyncStorage.setItem(`routerunner.active.${profile.userId}`, JSON.stringify(next));
       }
       return next;
@@ -126,10 +132,9 @@ export function DriverDashboard() {
   }, [profile?.userId]);
 
   const onSnapshot = useCallback((deliveries: DeliverySnapshot[]) => {
-    setActiveDeliveries(deliveries.filter((delivery) =>
-      !['DELIVERED', 'CANCELLED', 'FAILED'].includes(delivery.status)));
+    persistActive(deliveries.filter((delivery) => !isTerminalDeliveryStatus(delivery.status)));
     setRecordsReady(true);
-  }, []);
+  }, [persistActive]);
   const onOfferSnapshot = useCallback((snapshot: OfferSnapshot[]) => {
     setOffers(snapshot.filter(isOfferCurrent));
     setOffersReady(true);
@@ -189,7 +194,7 @@ export function DriverDashboard() {
         ...record, status,
         arrivedPickup: record.arrivedPickup || type === 'delivery.arrived_pickup',
         arrivedDropoff: record.arrivedDropoff || type === 'delivery.arrived_dropoff',
-      } : record));
+      } : record).filter((record) => !isTerminalDeliveryStatus(record.status)));
       if (type === 'delivery.delivered') {
         stopLocationSharing();
       }
