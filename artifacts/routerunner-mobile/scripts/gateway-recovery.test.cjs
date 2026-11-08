@@ -9,8 +9,8 @@ const source = ts.transpileModule(fs.readFileSync(
   path.join(__dirname, '../hooks/useGatewaySocket.ts'), 'utf8',
 ), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
 
-function harness() {
-  const effects = [], cleanups = [], snapshots = [], requests = [];
+function harness(includeOffers = false) {
+  const effects = [], cleanups = [], snapshots = [], requests = [], offerSnapshots = [], offerRequests = [];
   let foreground;
   const socket = { close() {}, readyState: 1 };
   const context = {
@@ -26,15 +26,27 @@ function harness() {
       };
       if (name === '@/services/gateway') return {
         GatewayError: Error, createGatewaySocket: async () => socket,
-        gatewayApi: { getDeliveries: () => new Promise((resolve, reject) => requests.push({ resolve, reject })) },
+        gatewayApi: {
+          getDeliveries: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+          getOffers: () => new Promise((resolve, reject) => offerRequests.push({ resolve, reject })),
+        },
       };
       throw new Error(name);
     },
   };
   vm.runInNewContext(source, context);
-  context.exports.useGatewaySocket('token', () => {}, value => snapshots.push(value));
+  context.exports.useGatewaySocket(
+    'token',
+    () => {},
+    value => snapshots.push(value),
+    includeOffers ? value => offerSnapshots.push(value) : undefined,
+  );
   effects.forEach(fn => { const cleanup = fn(); if (cleanup) cleanups.push(cleanup); });
-  return { socket, snapshots, requests, foreground: () => foreground('active'), close: () => cleanups.forEach(fn => fn()) };
+  return {
+    socket, snapshots, requests, offerSnapshots, offerRequests,
+    foreground: () => foreground('active'),
+    close: () => cleanups.forEach(fn => fn()),
+  };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -85,4 +97,25 @@ test('failed recovery does not clear records and cleanup rejects late results', 
   h.requests[1].resolve({ deliveries: [{ id: 'previous-account' }] });
   await tick();
   assert.equal(h.snapshots.length, 0);
+});
+
+test('driver offer recovery replaces offers after reconnect and notifications', async () => {
+  const h = harness(true);
+  h.requests[0].resolve({ deliveries: [] });
+  h.offerRequests[0].resolve({ offers: [{ offerId: 'old', deliveryId: 'old-delivery' }] });
+  await tick();
+  assert.equal(h.offerSnapshots[0][0].offerId, 'old');
+
+  h.socket.onmessage({ data: JSON.stringify({ type: 'connection.established' }) });
+  h.requests[1].resolve({ deliveries: [] });
+  h.offerRequests[1].resolve({ offers: [{ offerId: 'current', deliveryId: 'current-delivery' }] });
+  await tick();
+  assert.deepEqual(h.offerSnapshots.at(-1), [{ offerId: 'current', deliveryId: 'current-delivery' }]);
+
+  h.socket.onmessage({ data: JSON.stringify({ eventType: 'OfferSentToPartner' }) });
+  h.requests[2].resolve({ deliveries: [] });
+  h.offerRequests[2].resolve({ offers: [] });
+  await tick();
+  assert.deepEqual(h.offerSnapshots.at(-1), []);
+  h.close();
 });

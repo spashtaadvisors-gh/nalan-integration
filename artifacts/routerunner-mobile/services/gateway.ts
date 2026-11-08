@@ -56,6 +56,12 @@ export interface AcceptedOfferResponse {
   status: string;
 }
 
+export interface OfferSnapshot {
+  offerId: string;
+  deliveryId: string;
+  expiresAt: string;
+}
+
 export class GatewayError extends Error {
   constructor(
     message: string,
@@ -115,6 +121,7 @@ async function request<T>(
     method?: 'GET' | 'POST' | 'PUT';
     token?: string | null;
     body?: unknown;
+    signal?: AbortSignal;
   } = {},
 ): Promise<T> {
   const headers: Record<string, string> = {
@@ -130,6 +137,7 @@ async function request<T>(
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       credentials: 'omit',
+      signal: options.signal,
     });
   } catch {
     throw new GatewayError(
@@ -176,6 +184,12 @@ export const gatewayApi = {
       signal,
       credentials: 'omit',
       headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+  getOffers(token: string, signal?: AbortSignal) {
+    return request<{ offers: OfferSnapshot[] }>('/api/partners/me/offers', {
+      token,
+      signal,
     });
   },
   async startAuth(phone: string, deviceId: string) {

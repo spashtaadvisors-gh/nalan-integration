@@ -704,6 +704,7 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 	mux.HandleFunc("POST /delivery", g.serveNotification)
 	mux.HandleFunc("POST /api/deliveries", g.createDeliveryHTTP(db))
 mux.HandleFunc("GET /api/deliveries", g.deliverySnapshotHTTP(db))
+	mux.HandleFunc("GET /api/partners/me/offers", g.offerSnapshotHTTP(db))
 	mux.HandleFunc("POST /api/partners/me/offers/accept", g.acceptOfferHTTP(db))
 mux.HandleFunc("GET /api/partners/me/availability", g.availabilityHTTP(db))
 mux.HandleFunc("PUT /api/partners/me/availability", g.availabilityHTTP(db))

@@ -9,7 +9,7 @@ const ts = require('typescript');
 // native runtime. Delivery recovery stays failed for the entire scenario.
 function dashboard() {
   const states = [], effects = [], deps = [];
-  let cursor = 0, onMessage, resolveStorage, rejectStorage;
+  let cursor = 0, onMessage, onOfferSnapshot, expireOffers, now = Date.now();
   const react = {
     createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
     useState(value) {
@@ -25,10 +25,12 @@ function dashboard() {
       deps[id] = values;
     },
   };
-  const storage = new Promise((resolve, reject) => { resolveStorage = resolve; rejectStorage = reject; });
   const ui = new Proxy({}, { get: (_, name) => name });
   const context = {
     exports: {},
+    Date: class MockDate extends Date { static now() { return now; } },
+    setInterval: callback => { expireOffers = callback; return 1; },
+    clearInterval() {},
     require(name) {
       if (name === 'react') return { __esModule: true, ...react, default: react };
       if (name === 'react-native') return {
@@ -37,15 +39,16 @@ function dashboard() {
       };
       if (name === '@react-native-async-storage/async-storage') return {
         __esModule: true,
-        default: { getItem: () => storage, setItem: async () => {} },
+        default: { getItem: async () => null, setItem: async () => {} },
       };
       if (name === '@/contexts/AuthContext') return {
         useAuth: () => ({ token: 'token', profile: { userId: 'driver' }, signOut() {} }),
       };
       if (name === '@/hooks/useGatewaySocket') return {
-        useGatewaySocket: (_, callback) => {
+        useGatewaySocket: (_, callback, _onSnapshot, offersCallback) => {
           onMessage = callback;
-          return { state: 'connected', recoveryError: 'Snapshot unavailable', refresh() {} };
+          onOfferSnapshot = offersCallback;
+          return { state: 'connected', recoveryError: '', refresh() {} };
         },
       };
       if (name === '@/constants/colors') return { __esModule: true, default: { light: {} } };
@@ -66,27 +69,50 @@ function dashboard() {
     return JSON.stringify(tree);
   };
   render();
-  return { render, resolveStorage, rejectStorage, incoming: () => onMessage({
+  return { render, incoming: () => onMessage({
     eventType: 'OfferSentToPartner', offerId: 'live-offer', deliveryId: 'delivery',
-  }) };
+  }), reconcile: offers => onOfferSnapshot(offers),
+  expiresAt: offset => new Date(now + offset).toISOString(),
+  advance: offset => { now += offset; expireOffers(); } };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('incoming offer renders while delivery snapshot and storage are unavailable', async () => {
+test('incoming offer renders before recovery completes', async () => {
   const h = dashboard();
   h.incoming();
   assert.match(h.render(), /Accept offer/);
-  assert.doesNotMatch(h.render(), /Loading saved offers/);
-  assert.doesNotMatch(h.render(), /Snapshot unavailable/);
-  h.rejectStorage(new Error('Storage unavailable'));
-  await tick();
-  assert.match(h.render(), /Accept offer/);
+  assert.doesNotMatch(h.render(), /Loading current offers/);
 });
 
-test('cached offers render independently of failed delivery recovery', async () => {
+test('offer snapshot replaces live offers and excludes expired offers', () => {
   const h = dashboard();
-  h.resolveStorage(JSON.stringify([{ offerId: 'cached', deliveryId: 'delivery' }]));
-  await tick();
-  assert.match(h.render(), /Accept offer/);
-  assert.doesNotMatch(h.render(), /Loading saved offers/);
+  h.incoming();
+  h.reconcile([
+    { offerId: 'current-offer', deliveryId: 'current-delivery', expiresAt: '2099-01-01T00:00:00Z' },
+    { offerId: 'expired-offer', deliveryId: 'expired-delivery', expiresAt: '2000-01-01T00:00:00Z' },
+  ]);
+  const rendered = h.render();
+  assert.match(rendered, /current-offer/);
+  assert.doesNotMatch(rendered, /live-offer/);
+  assert.doesNotMatch(rendered, /expired-offer/);
+  assert.doesNotMatch(rendered, /Loading current offers/);
+});
+
+test('empty offer snapshot removes offers accepted while offline', () => {
+  const h = dashboard();
+  h.incoming();
+  h.reconcile([]);
+  const rendered = h.render();
+  assert.doesNotMatch(rendered, /live-offer/);
+  assert.match(rendered, /No new offers/);
+});
+
+test('offer disappears when its expiration passes without another snapshot', () => {
+  const h = dashboard();
+  h.reconcile([
+    { offerId: 'expiring-offer', deliveryId: 'delivery', expiresAt: h.expiresAt(100) },
+  ]);
+  assert.match(h.render(), /expiring-offer/);
+  h.advance(101);
+  assert.doesNotMatch(h.render(), /expiring-offer/);
 });

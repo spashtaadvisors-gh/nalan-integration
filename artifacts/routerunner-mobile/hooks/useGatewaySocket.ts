@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { DeliverySnapshot, GatewayError, createGatewaySocket, gatewayApi } from '@/services/gateway';
+import { DeliverySnapshot, GatewayError, OfferSnapshot, createGatewaySocket, gatewayApi } from '@/services/gateway';
 
 export type SocketState = 'connecting' | 'connected' | 'reconnecting' | 'unsupported' | 'error';
 export type SocketMessage = Record<string, unknown>;
@@ -16,12 +16,14 @@ export function useGatewaySocket(
   token: string | null,
   onMessage: (message: SocketMessage) => void,
   onSnapshot: (deliveries: DeliverySnapshot[]) => void,
+  onOfferSnapshot?: (offers: OfferSnapshot[]) => void,
 ) {
   const [state, setState] = useState<SocketState>('connecting');
   const [socketError, setSocketError] = useState('');
   const socketRef = useRef<WebSocket | null>(null);
   const callbackRef = useRef(onMessage);
   const snapshotRef = useRef(onSnapshot);
+  const offerSnapshotRef = useRef(onOfferSnapshot);
   const [recoveryError, setRecoveryError] = useState('');
   const [recovering, setRecovering] = useState(true);
   const refreshRef = useRef<() => void>(() => {});
@@ -31,7 +33,8 @@ export function useGatewaySocket(
   useEffect(() => {
     callbackRef.current = onMessage;
     snapshotRef.current = onSnapshot;
-  }, [onMessage, onSnapshot]);
+    offerSnapshotRef.current = onOfferSnapshot;
+  }, [onMessage, onSnapshot, onOfferSnapshot]);
 
   useEffect(() => {
     if (!token) return;
@@ -50,14 +53,37 @@ export function useGatewaySocket(
         controller = new AbortController();
         const timeout = setTimeout(() => controller?.abort(), 12000);
         try {
-          const result = await gatewayApi.getDeliveries(token, controller.signal);
-          // An event received during this read requires a newer snapshot.
+          const includeOffers = offerSnapshotRef.current !== undefined;
+          const results = await Promise.allSettled([
+            gatewayApi.getDeliveries(token, controller.signal),
+            includeOffers
+              ? gatewayApi.getOffers(token, controller.signal)
+              : Promise.resolve(null),
+          ]);
+          // An event received during either read requires a newer snapshot.
           if (active && !dirty) {
-            snapshotRef.current(result.deliveries);
-            setRecoveryError('');
+            const failures: string[] = [];
+            const deliveries = results[0];
+            if (deliveries.status === 'fulfilled') {
+              snapshotRef.current(deliveries.value.deliveries);
+            } else {
+              failures.push(deliveries.reason instanceof Error
+                ? deliveries.reason.message
+                : 'Could not restore deliveries.');
+            }
+
+            const offers = results[1];
+            if (includeOffers && offers.status === 'fulfilled' && offers.value) {
+              offerSnapshotRef.current?.(offers.value.offers);
+            } else if (includeOffers && offers.status === 'rejected') {
+              failures.push(offers.reason instanceof Error
+                ? offers.reason.message
+                : 'Could not restore offers.');
+            }
+            setRecoveryError(failures.join(' '));
           }
         } catch (error) {
-          if (active) setRecoveryError(error instanceof Error ? error.message : 'Could not restore deliveries.');
+          if (active) setRecoveryError(error instanceof Error ? error.message : 'Could not restore gateway state.');
         } finally {
           clearTimeout(timeout);
         }

@@ -41,6 +41,12 @@ func (s *snapshotDB) QueryContext(_ context.Context, query string, args []driver
 		}
 		return &snapshotRows{value: s.role}, nil
 	}
+	if query == offerSnapshotSQL {
+		if len(args) != 1 || args[0].Value != "11111111-1111-1111-1111-111111111111" {
+			s.t.Fatal("offer snapshot must use the authenticated driver identity")
+		}
+		return &snapshotRows{value: []byte(`[{"offerId":"owned-offer","deliveryId":"owned-delivery","expiresAt":"2099-01-01T00:00:00Z"}]`)}, nil
+	}
 	if query != deliverySnapshotSQL || len(args) != 2 || args[1].Value != s.role {
 		s.t.Fatal("snapshot must use ownership-filtered SQL and the stored profile role")
 	}
@@ -98,5 +104,57 @@ func TestDeliverySnapshotAuthorization(t *testing.T) {
 				t.Fatal("missing persisted milestone state")
 			}
 		})
+	}
+}
+
+func TestOfferSnapshotAuthorization(t *testing.T) {
+	const userID = "11111111-1111-1111-1111-111111111111"
+	for _, tc := range []struct {
+		name, role, token string
+		authErr           error
+		dbFail            bool
+		want, queries     int
+	}{
+		{"missing token", "driver", "", nil, false, 401, 0},
+		{"revoked session", "driver", "token", errInvalidToken, false, 401, 0},
+		{"unknown profile", "", "token", nil, false, 403, 1},
+		{"customer profile", "customer", "token", nil, false, 403, 1},
+		{"driver profile", "driver", "token", nil, false, 200, 2},
+		{"database failure", "driver", "token", nil, true, 503, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &snapshotDB{t: t, role: tc.role, fail: tc.dbFail}
+			db := sql.OpenDB(store)
+			defer db.Close()
+			g := newGateway(&fakeAuthenticator{
+				identity: identity{UserID: userID},
+				err:      tc.authErr,
+			}, newFakeRegistry(), nil)
+			r := httptest.NewRequest(http.MethodGet, "/api/partners/me/offers?userId=attacker", nil)
+			if tc.token != "" {
+				r.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			w := httptest.NewRecorder()
+			g.routes(db, nil).ServeHTTP(w, r)
+			if w.Code != tc.want || store.queries != tc.queries {
+				t.Fatalf("status/queries = %d/%d, want %d/%d: %s", w.Code, store.queries, tc.want, tc.queries, w.Body)
+			}
+			if w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("private offer snapshots must not be cached")
+			}
+			if w.Code == http.StatusOK && !strings.Contains(w.Body.String(), `"offerId":"owned-offer"`) {
+				t.Fatalf("missing authenticated driver's offers: %s", w.Body)
+			}
+		})
+	}
+
+	for _, predicate := range []string{
+		"partner_user_id = $1::uuid",
+		"status = 'SENT'",
+		"expires_at > NOW()",
+	} {
+		if !strings.Contains(offerSnapshotSQL, predicate) {
+			t.Fatalf("offer snapshot query must enforce %q", predicate)
+		}
 	}
 }
