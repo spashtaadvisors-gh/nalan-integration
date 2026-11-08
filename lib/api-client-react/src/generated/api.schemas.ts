@@ -5,6 +5,15 @@
  * API specification
  * OpenAPI spec version: 0.1.0
  */
+export interface DriverAvailabilityInput {
+  isAvailable: boolean;
+}
+
+export interface DriverAvailability {
+  isAvailable: boolean;
+  isActive: boolean;
+}
+
 export interface DeliverySnapshotAddress {
   line1: string;
   city: string;

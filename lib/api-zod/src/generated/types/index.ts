@@ -10,4 +10,6 @@ export * from './deliverySnapshot';
 export * from './deliverySnapshotAddress';
 export * from './deliverySnapshotResponse';
 export * from './deliverySnapshotStop';
+export * from './driverAvailability';
+export * from './driverAvailabilityInput';
 export * from './healthStatus';

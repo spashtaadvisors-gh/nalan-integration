@@ -11,6 +11,7 @@ import colors from '@/constants/colors';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { KeyboardAwareScrollViewCompat } from '@/components/KeyboardAwareScrollViewCompat';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { DriverAvailability } from '@/components/DriverAvailability';
 
 const palette = colors.light;
 interface OfferRecord {
@@ -253,7 +254,7 @@ export function DriverDashboard() {
           <Text style={styles.eyebrow}>DRIVER WORKSPACE</Text>
           <Text style={styles.pageTitle}>Ready when you are.</Text>
           <Text style={styles.pageSubtitle}>Offers are sent by dispatch in real time.</Text>
-          <Text style={styles.formHint}>Dispatch must activate your driver account and mark you available before offers can arrive. Registration alone does not enable offers.</Text>
+          {token && profile?.userId ? <DriverAvailability key={profile.userId} token={token} userId={profile.userId} connectionState={socket.state} /> : null}
           <SecondaryButton title={locationSharing ? 'Stop sharing location' : 'Share location for matching'} onPress={() => locationSharing ? stopLocationSharing() : void startLocationSharing()} />
         </View>
 

@@ -120,6 +120,9 @@ func TestPersistOffersWritesOfferAndOutboxAtomically(t *testing.T) {
 		WithArgs(deliveryID, 1).
 		WillReturnRows(sqlmock.NewRows([]string{"delivery_id", "status"}).
 			AddRow(deliveryID, "REQUESTED"))
+mock.ExpectQuery(`SELECT .* FROM "delivery_partners".*FOR UPDATE`).
+WithArgs(partnerID, "ACTIVE", 1).
+WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(partnerID))
 	mock.ExpectExec(`INSERT INTO "delivery_offers"`).
 		WithArgs(sqlmock.AnyArg(), deliveryID, partnerID, "SENT", sqlmock.AnyArg(),
 			sqlmock.AnyArg(), sqlmock.AnyArg()).
@@ -129,7 +132,7 @@ func TestPersistOffersWritesOfferAndOutboxAtomically(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	service := matchingService{db: database, config: settings{offerTTL: time.Minute}}
+service := matchingService{db: database, redis: &availabilityRedis{available: true}, config: settings{offerTTL: time.Minute}}
 	err := service.persistOffers(context.Background(), deliveryID, []nearbyPartner{{ID: partnerID}})
 	if err != nil {
 		t.Fatalf("persistOffers returned error: %v", err)

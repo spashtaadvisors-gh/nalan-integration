@@ -655,6 +655,7 @@ type gateway struct {
 	ticketStore               *redis.Client
 	deliveryService           deliveryServiceCaller
 	matchingOffers            matchingOfferCaller
+matchingAvailability      matchingAvailabilityCaller
 	mobileAuthProxy           http.Handler
 	locationServiceProxy      http.Handler
 	mu                        sync.Mutex
@@ -704,6 +705,8 @@ func (g *gateway) routes(db *sql.DB, redisClient *redis.Client) http.Handler {
 	mux.HandleFunc("POST /api/deliveries", g.createDeliveryHTTP(db))
 mux.HandleFunc("GET /api/deliveries", g.deliverySnapshotHTTP(db))
 	mux.HandleFunc("POST /api/partners/me/offers/accept", g.acceptOfferHTTP(db))
+mux.HandleFunc("GET /api/partners/me/availability", g.availabilityHTTP(db))
+mux.HandleFunc("PUT /api/partners/me/availability", g.availabilityHTTP(db))
 	authProxy := g.mobileAuthProxy
 	if authProxy == nil {
 		authProxy = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -812,6 +815,34 @@ func (g *gateway) serveNotification(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "connection is not owned by this gateway", http.StatusNotFound)
 		return
 	}
+// Queued offers can arrive after a driver went unavailable. Fail closed for
+// offers only; assignment and delivery progress notifications must still pass.
+var event struct {
+EventType string `json:"eventType"`
+EventTypeSnake string `json:"event_type"`
+Type string `json:"type"`
+}
+_ = json.Unmarshal(request.Message, &event)
+if event.EventType == "OfferSentToPartner" || event.EventTypeSnake == "OfferSentToPartner" || event.Type == "offer.sent" {
+if g.matchingAvailability == nil {
+log.Printf("discarding offer notification: matching availability client unavailable")
+w.WriteHeader(http.StatusAccepted)
+return
+}
+status, body, err := g.matchingAvailability.Availability(ctx, request.UserID, nil)
+var availability struct { IsAvailable bool `json:"isAvailable"` }
+if err != nil || status != http.StatusOK || json.Unmarshal(body, &availability) != nil {
+// Do not retry an offer here: the notification consumer processes Kafka
+// records serially, so retrying could block unrelated delivery progress.
+log.Printf("discarding offer notification: availability could not be confirmed (status=%d)", status)
+w.WriteHeader(http.StatusAccepted)
+return
+}
+if !availability.IsAvailable {
+w.WriteHeader(http.StatusAccepted)
+return
+}
+}
 	g.mu.Lock()
 	socket := g.connections[request.ConnectionID]
 	g.mu.Unlock()
@@ -1308,6 +1339,7 @@ func main() {
 	gateway.localTestUserID = cfg.localTestUserID
 	gateway.deliveryService = deliveryClient
 	gateway.matchingOffers = matchingClient
+gateway.matchingAvailability = matchingClient
 	gateway.mobileAuthProxy = mobileAuthProxy
 	gateway.locationServiceProxy = locationServiceProxy
 	server := &http.Server{

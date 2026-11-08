@@ -8,6 +8,22 @@
 import * as zod from 'zod';
 
 
+export const GetDriverAvailabilityResponse = zod.object({
+  "isAvailable": zod.boolean(),
+  "isActive": zod.boolean()
+})
+
+
+export const SetDriverAvailabilityBody = zod.object({
+  "isAvailable": zod.boolean()
+})
+
+export const SetDriverAvailabilityResponse = zod.object({
+  "isAvailable": zod.boolean(),
+  "isActive": zod.boolean()
+})
+
+
 /**
  * Full replacement snapshot scoped to the authenticated customer or assigned driver. Includes terminal status and audited arrival steps.
  * @summary Recover owned deliveries from the Go gateway

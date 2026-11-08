@@ -14,11 +14,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 type api struct {
+redis               redis.UniversalClient
+availabilityKey     string
 	db                  *gorm.DB
 	disableInternalMTLS bool
 	serviceToken        string
@@ -45,6 +48,8 @@ func newRouter(service api) *gin.Engine {
 	router.HandleMethodNotAllowed = true
 	router.GET("/healthz", service.health)
 	router.POST("/offers", service.acceptOffer)
+router.GET("/partners/:partnerID/availability", service.availability)
+router.PUT("/partners/:partnerID/availability", service.availability)
 	router.NoRoute(func(context *gin.Context) {
 		context.String(http.StatusNotFound, "404 page not found\n")
 	})

@@ -291,6 +291,9 @@ func parseLocationTimestamp(value string) (time.Time, error) {
 }
 
 func (service matchingService) persistOffers(ctx context.Context, deliveryID uuid.UUID, candidates []nearbyPartner) error {
+// Consistent lock ordering avoids deadlocks between concurrent deliveries.
+candidates = append([]nearbyPartner(nil), candidates...)
+sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID.String() < candidates[j].ID.String() })
 	now := time.Now().UTC()
 	return service.db.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
 		var requested delivery
@@ -302,6 +305,16 @@ func (service matchingService) persistOffers(ctx context.Context, deliveryID uui
 			return nil
 		}
 		for _, candidate := range candidates {
+// Serialize with availability writes and recheck after candidate selection.
+var partner deliveryPartner
+if err := transaction.Clauses(clause.Locking{Strength: "UPDATE"}).
+Where("user_id = ? AND status = ?", candidate.ID, "ACTIVE").Take(&partner).Error; err != nil {
+if errors.Is(err, gorm.ErrRecordNotFound) { continue }
+return err
+}
+available, err := service.redis.SIsMember(ctx, service.config.availabilityKey, candidate.ID.String()).Result()
+if err != nil { return err }
+if !available { continue }
 			offerID := uuid.New()
 			expiresAt := now.Add(service.config.offerTTL)
 			offer := deliveryOffer{

@@ -229,6 +229,8 @@ func run(ctx context.Context) error {
 	server := &http.Server{
 		Addr: value.listenAddress,
 		Handler: newRouter(api{
+redis:               redisClient,
+availabilityKey:     value.availabilityKey,
 			db:                  database,
 			disableInternalMTLS: !value.internalMTLSEnabled,
 			serviceToken:        value.matchingServiceToken,

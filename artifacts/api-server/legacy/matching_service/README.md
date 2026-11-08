@@ -11,10 +11,8 @@ outbox-service.
 
 ## Redis data contract
 
-The Location Service owns location state in Redis, while partner-status
-consumers own availability state. The matching service only reads that state
-and never updates Redis partner state. The Location Service and status
-consumer maintain:
+The Location Service owns location state in Redis. Matching Service owns
+availability writes through its authenticated API. These services maintain:
 
 - A GEO set (default key `routerunner:partners:locations`) with partner UUIDs
   as members and their latest longitude/latitude as coordinates.
@@ -29,6 +27,25 @@ These keys can be changed with `REDIS_PARTNER_GEO_KEY`,
 `REDIS_AVAILABLE_PARTNERS_KEY`. `REDIS_URL` configures the Redis connection.
 
 ## API
+
+`GET /partners/:partnerID/availability` and `PUT /partners/:partnerID/availability`
+use the same gateway authentication as offer acceptance. PUT requires exactly
+`{"isAvailable": true}` or `{"isAvailable": false}`; only ACTIVE partners can
+become available. GET returns `isAvailable` and `isActive`. The mobile gateway
+exposes these as `/api/partners/me/availability`, derives the partner ID from the
+authenticated session, and requires a driver profile.
+
+Availability persists in the shared Redis set across mobile sessions and service
+restarts; it is not local device state. Redis persistence/backups must be enabled
+by the deployment to retain it across Redis data loss. An absent member defaults
+to unavailable. Matching rechecks the set under a partner row lock before writing
+offers; availability writes take the same lock. Other services must not write
+this set directly. The gateway also suppresses queued offer notifications while
+unavailable. Existing offers remain accept-able until expiry; active deliveries,
+account activation, ratings, and location sharing are not changed by this control.
+If matching availability cannot be checked, the gateway acknowledges and discards
+the offer notification with an operational log rather than blocking the ordered
+notification consumer. Delivery-progress notifications bypass availability checks.
 
 `POST /offers` accepts requests only over mutual TLS from the websocket
 gateway by default. The local Docker launcher uses plain HTTP on the private
