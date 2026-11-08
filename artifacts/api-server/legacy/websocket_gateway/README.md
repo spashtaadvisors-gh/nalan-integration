@@ -165,6 +165,29 @@ go test ./...
 go run .
 ```
 
+### Isolated gateway regression checks
+
+Run from this directory with Go 1.26 or newer:
+
+```sh
+go mod verify
+go test -race ./...
+go vet ./...
+go build -o /tmp/routerunner-websocket-gateway .
+```
+
+These checks do not need Compose, certificates, PostgreSQL, or an external
+Redis server. SQL test connectors check authenticated profile lookup;
+miniredis exercises the Redis client's SET/GETDEL protocol and advances the
+ticket expiry clock without sleeping. HTTP and WebSocket tests use local test
+servers. Coverage includes command role enforcement, downstream failures,
+ticket authentication, hashed storage, expiry, replay, and concurrent redemption.
+This does not replace full-stack verification against deployed services.
+
+The legacy modules already pin pgx v5.12.0 and Go 1.26, replacing the blocked
+pgx v5.5.5 dependency. Keep normal module checksum and package firewall checks
+enabled; do not restore the vulnerable pin to work around download failures.
+
 For container deployment, start `mobile-auth-service` and `location-service`
 before starting the gateway so their internal DNS names resolve on
 `routerunner-net`. The mobile app
