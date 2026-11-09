@@ -5,8 +5,8 @@ container_name=delivery-service
 image=delivery-service:latest
 network=routerunner-net
 database_host=${DATABASE_HOST:-host.docker.internal}
-certificate_path=${DELIVERY_TLS_CERTIFICATE_PATH:-/home/settiy/certs/delivery-service.crt}
-private_key_path=${DELIVERY_TLS_PRIVATE_KEY_PATH:-/home/settiy/certs/delivery-service.key}
+certificate_path=${DELIVERY_TLS_CERTIFICATE_PATH:-/home/settiy/routerunner/certs/delivery-service.crt}
+private_key_path=${DELIVERY_TLS_PRIVATE_KEY_PATH:-/home/settiy/routerunner/certs/delivery-service.key}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log"
 	"os"
@@ -27,6 +28,7 @@ type settings struct {
 	kafkaEndpoint string
 	kafkaUsername string
 	kafkaPassword string
+	kafkaCAFile   string
 	pollInterval  time.Duration
 	batchSize     int
 }
@@ -37,6 +39,7 @@ func loadSettings() (settings, error) {
 		kafkaEndpoint: envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME"),
 		kafkaPassword: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD"),
+		kafkaCAFile:   envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/kafka-broker_pubk.crt"),
 		pollInterval:  2 * time.Second,
 		batchSize:     50,
 	}
@@ -130,6 +133,10 @@ func newKafkaPublisher(value settings) (*kafka.Writer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
 	}
+	tlsConfig, err := newKafkaTLSConfig(value.kafkaCAFile)
+	if err != nil {
+		return nil, err
+	}
 	return &kafka.Writer{
 		Addr:         kafka.TCP(value.kafkaEndpoint),
 		Balancer:     &kafka.Hash{},
@@ -137,10 +144,28 @@ func newKafkaPublisher(value settings) (*kafka.Writer, error) {
 		Async:        false,
 		Transport: &kafka.Transport{
 			SASL:        mechanism,
-			TLS:         &tls.Config{MinVersion: tls.VersionTLS12},
+			TLS:         tlsConfig,
 			DialTimeout: 10 * time.Second,
 		},
 	}, nil
+}
+
+func newKafkaTLSConfig(caFile string) (*tls.Config, error) {
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read Kafka CA certificate %q: %w", caFile, err)
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, fmt.Errorf("load system CA certificates: %w", err)
+	}
+	if roots == nil {
+		roots = x509.NewCertPool()
+	}
+	if !roots.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("Kafka CA certificate file %q contains no valid PEM certificates", caFile)
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, nil
 }
 
 func publishBatch(ctx context.Context, database *gorm.DB, sender publisher, batchSize int) (int, error) {

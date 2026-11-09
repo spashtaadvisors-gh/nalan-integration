@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log"
@@ -26,6 +27,7 @@ type settings struct {
 	kafkaEndpoint         string
 	kafkaUsername         string
 	kafkaPassword         string
+	kafkaCAFile           string
 	listenAddress         string
 	serverCertificateFile string
 	serverKeyFile         string
@@ -43,6 +45,7 @@ func loadSettings() (settings, error) {
 		kafkaEndpoint:         envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername:         os.Getenv("KAFKA_MATCHING_SERVICE_USERNAME"),
 		kafkaPassword:         os.Getenv("KAFKA_MATCHING_SERVICE_PASSWORD"),
+		kafkaCAFile:           envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/kafka-broker_pubk.crt"),
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
 		serverCertificateFile: "/run/secrets/tls-cert",
 		serverKeyFile:         "/run/secrets/tls-key",
@@ -104,6 +107,10 @@ func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) 
 	if err != nil {
 		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
 	}
+	tlsConfig, err := newKafkaTLSConfig(value.kafkaCAFile)
+	if err != nil {
+		return nil, err
+	}
 	return kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     []string{value.kafkaEndpoint},
 		Topic:       topic,
@@ -112,9 +119,27 @@ func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) 
 		Dialer: &kafka.Dialer{
 			Timeout:       10 * time.Second,
 			SASLMechanism: mechanism,
-			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
+			TLS:           tlsConfig,
 		},
 	}), nil
+}
+
+func newKafkaTLSConfig(caFile string) (*tls.Config, error) {
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read Kafka CA certificate %q: %w", caFile, err)
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		return nil, fmt.Errorf("load system CA certificates: %w", err)
+	}
+	if roots == nil {
+		roots = x509.NewCertPool()
+	}
+	if !roots.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("Kafka CA certificate file %q contains no valid PEM certificates", caFile)
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, nil
 }
 
 func newServerTLSConfig(value settings) (*tls.Config, error) {

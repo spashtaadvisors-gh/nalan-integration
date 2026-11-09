@@ -153,7 +153,7 @@ func (s *service) startAuth(w http.ResponseWriter, r *http.Request) {
 			SELECT 1 FROM profiles WHERE profiles.user_id = device.user_id
 		)
 		FROM trusted_mobile_devices AS device
-		INNER JOIN users ON users.id = device.user_id
+		INNER JOIN users ON users.user_id = device.user_id
 		WHERE device.secret_hash = $1
 		  AND users.phone = $2
 		  AND device.revoked_at IS NULL
@@ -226,6 +226,7 @@ func (s *service) startAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.settings.environment == "development" {
+		log.Printf("development OTP: %s", code)
 		writeJSON(w, http.StatusOK, authStartResult{Next: "otp", DebugCode: code})
 		return
 	}
@@ -393,10 +394,10 @@ func findOrCreateUser(ctx context.Context, tx *sql.Tx, phone string) (userRespon
 	var email, firstName, lastName, profileImageURL sql.NullString
 	var createdAt, updatedAt sql.NullTime
 	err := tx.QueryRowContext(ctx, `
-		INSERT INTO users (id, phone)
+		INSERT INTO users (user_id, phone)
 		VALUES ($1, $2)
 		ON CONFLICT (phone) DO UPDATE SET phone = EXCLUDED.phone
-		RETURNING id, phone, email, first_name, last_name, profile_image_url, created_at, updated_at
+		RETURNING user_id, phone, email, first_name, last_name, profile_image_url, created_at, updated_at
 	`, uuid.NewString(), phone).Scan(
 		&user.ID, &user.Phone, &email, &firstName, &lastName, &profileImageURL, &createdAt, &updatedAt,
 	)
