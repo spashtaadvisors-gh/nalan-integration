@@ -157,7 +157,7 @@ func (s *service) updateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	phone := input.Phone
 	var verifiedPhone string
-	if err := tx.QueryRowContext(ctx, `SELECT phone FROM users WHERE id = $1`, userID).Scan(&verifiedPhone); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT phone FROM users WHERE user_id = $1`, userID).Scan(&verifiedPhone); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "could not load account")
 		return
 	}

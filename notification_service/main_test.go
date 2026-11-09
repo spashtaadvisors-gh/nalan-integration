@@ -2,25 +2,79 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 )
 
-func TestLoadSettingsDoesNotRequireKafkaCAFile(t *testing.T) {
+func TestLoadSettingsUsesConfiguredKafkaCAFile(t *testing.T) {
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_USERNAME", "notification-service")
 	t.Setenv("KAFKA_NOTIFICATION_SERVICE_PASSWORD", "test-password")
+	t.Setenv("KAFKA_SSL_CA_FILE", "/tmp/kafka-ca.pem")
 	value, err := loadSettings()
 	if err != nil {
 		t.Fatalf("loadSettings returned error: %v", err)
 	}
 	if value.kafkaEndpoint != "kafka:9092" {
 		t.Errorf("Kafka endpoint = %q, want kafka:9092", value.kafkaEndpoint)
+	}
+	if value.kafkaCAFile != "/tmp/kafka-ca.pem" {
+		t.Errorf("Kafka CA file = %q, want /tmp/kafka-ca.pem", value.kafkaCAFile)
+	}
+}
+
+func TestNewKafkaTLSConfigTrustsConfiguredCA(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate CA key: %v", err)
+	}
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test Kafka CA"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create CA certificate: %v", err)
+	}
+	caFile := filepath.Join(t.TempDir(), "kafka-ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o600); err != nil {
+		t.Fatalf("write CA certificate: %v", err)
+	}
+
+	tlsConfig, err := newKafkaTLSConfig(caFile)
+	if err != nil {
+		t.Fatalf("newKafkaTLSConfig returned error: %v", err)
+	}
+	certificate, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parse test CA certificate: %v", err)
+	}
+	if _, err := certificate.Verify(x509.VerifyOptions{
+		Roots:       tlsConfig.RootCAs,
+		CurrentTime: time.Now(),
+		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}); err != nil {
+		t.Fatalf("configured CA pool does not trust Kafka CA: %v", err)
 	}
 }
 

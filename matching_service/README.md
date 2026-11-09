@@ -69,6 +69,7 @@ Optional:
 ```text
 REDIS_URL=redis://redis:6379/0
 KAFKA_ENDPOINT=kafka:9092
+KAFKA_SSL_CA_FILE=/path/to/kafka-broker_pubk.crt
 LISTEN_ADDR=:8443
 PARTNER_LOCATION_MAX_AGE=2m
 OFFER_TTL=60s
@@ -82,7 +83,10 @@ certificates there and accepts host paths through
 `MATCHING_TLS_CERTIFICATE_PATH` and `MATCHING_TLS_PRIVATE_KEY_PATH`.
 
 The consumer uses the `delivery-matching` group for `delivery-events`. Kafka
-connections use SASL_SSL with SCRAM-SHA-512.
+connections use SASL_SSL with SCRAM-SHA-512 and trust the configured CA in
+addition to the system roots. The startup script mounts the certificate
+specified by `KAFKA_SSL_CA_FILE` (default
+`certs/kafka-broker_pubk.crt`).
 
 ## Build and run
 

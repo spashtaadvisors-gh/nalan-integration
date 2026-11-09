@@ -38,10 +38,7 @@ CREATE TYPE vehicle_type AS ENUM (
 );
 
 CREATE TABLE users (
-    -- The application uses the string ID; the UUID alias keeps the Go
-    -- delivery and matching services on the same account identity.
-    id VARCHAR(36) PRIMARY KEY DEFAULT gen_random_uuid()::text,
-    user_id UUID GENERATED ALWAYS AS (id::uuid) STORED UNIQUE,
+    user_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     full_name VARCHAR(200),
     phone VARCHAR(30) UNIQUE,
     phone_number VARCHAR(30) GENERATED ALWAYS AS (phone) STORED UNIQUE,
@@ -66,14 +63,14 @@ CREATE TABLE otp_codes (
     target VARCHAR NOT NULL,
     code VARCHAR(6) NOT NULL,
     type TEXT NOT NULL CHECK (type IN ('phone', 'email')),
-    user_id VARCHAR,
+    user_id UUID,
     expires_at TIMESTAMP NOT NULL,
     used_at TIMESTAMP
 );
 
 CREATE TABLE profiles (
     id SERIAL PRIMARY KEY,
-    user_id VARCHAR(36) NOT NULL REFERENCES users(id),
+    user_id UUID NOT NULL REFERENCES users(user_id),
     role TEXT NOT NULL DEFAULT 'customer'
         CHECK (role IN ('customer', 'driver', 'admin')),
     current_lat DOUBLE PRECISION,
@@ -93,7 +90,7 @@ CREATE INDEX idx_profiles_user ON profiles(user_id);
 
 CREATE TABLE trusted_mobile_devices (
     id VARCHAR(36) PRIMARY KEY DEFAULT gen_random_uuid()::text,
-    user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     secret_hash VARCHAR(64) NOT NULL UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_used_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -105,7 +102,7 @@ CREATE INDEX trusted_mobile_devices_user_active_idx
 
 CREATE TABLE mobile_sessions (
     id VARCHAR(36) PRIMARY KEY DEFAULT gen_random_uuid()::text,
-    user_id VARCHAR(36) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
     device_id VARCHAR(36) NOT NULL REFERENCES trusted_mobile_devices(id) ON DELETE CASCADE,
     token_hash VARCHAR(64) NOT NULL UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -173,14 +170,12 @@ CREATE TABLE delivery_partners (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Both delivery APIs share this table. `id` and its text-based fields serve
--- the application schema; `delivery_id` and UUID-based fields serve the
--- Go delivery/matching services.
+-- Both delivery APIs share this table; user references use the account UUID.
 CREATE TABLE deliveries (
     id SERIAL PRIMARY KEY,
     delivery_id UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
-    customer_id VARCHAR(36) REFERENCES users(id),
-    driver_id VARCHAR(36) REFERENCES users(id),
+    customer_id UUID REFERENCES users(user_id),
+    driver_id UUID REFERENCES users(user_id),
     pickup_address TEXT,
     pickup_lat DOUBLE PRECISION,
     pickup_lng DOUBLE PRECISION,

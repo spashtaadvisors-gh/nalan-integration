@@ -33,16 +33,18 @@ Optional:
 
 ```text
 KAFKA_ENDPOINT=kafka:9092
+KAFKA_SSL_CA_FILE=/path/to/kafka-broker_pubk.crt
 OUTBOX_POLL_INTERVAL=2s
 OUTBOX_BATCH_SIZE=50
 ```
 
-Kafka connections use SASL_SSL with SCRAM-SHA-512 and verify the broker
-certificate against the container's system trust roots. The outbox principal
+Kafka connections use SASL_SSL with SCRAM-SHA-512 and trust the configured CA
+in addition to the system roots. The startup script mounts the certificate
+specified by `KAFKA_SSL_CA_FILE` (default
+`certs/kafka-broker_pubk.crt`). The outbox principal
 is authorized to write to and describe topics under the `delivery.` prefix and the
-`delivery-events` topic. Configure broker credentials and ACLs with
-`scripts/start-kafka-container.sh` and `scripts/configure-kafka-acls.sh`.
-Pre-create the event topics with `scripts/create-kafka-topics.py` before
+`delivery-events` topic. Run `scripts/setup-kafka.sh` to start Kafka, configure
+broker credentials and ACLs, and create the required event topics before
 starting the worker.
 
 Build from the repository root:

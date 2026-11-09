@@ -121,9 +121,9 @@ When a token expires, the app should start phone verification again.
 
 The service lives in `mobile_auth_service/`. The consolidated
 `sql/postgres-ddl.sql` includes the mobile authentication challenge table for
-new database setups; apply
-`mobile_auth_service/migrations/001_mobile_auth_challenges.sql` to existing
-databases that do not yet have the table. In production, configure
+new database setups. For an existing database without the table, run
+`psql "$PSQL_DATABASE_URL" -f mobile_auth_service/migrations/001_mobile_auth_challenges.sql`
+from the repository root. In production, configure
 `SMS_PROVIDER_URL`, `SMS_PROVIDER_BEARER_TOKEN`, and a secret `OTP_PEPPER` of
 at least 32 characters. The SMS endpoint must use HTTPS and accept a JSON body
 containing `phone` and `code`.

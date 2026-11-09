@@ -8,8 +8,8 @@ container_name=websocket-gateway
 image=websocket-gateway:latest
 network=routerunner-net
 database_host=${DATABASE_HOST:-host.docker.internal}
-server_certificate_path=${WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH:-/home/settiy/websocket-gateway.crt}
-server_private_key_path=${WEBSOCKET_GATEWAY_TLS_PRIVATE_KEY_PATH:-/home/settiy/websocket-gateway.key}
+server_certificate_path=${WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH:-/home/settiy/routerunner/certs/websocket-gateway.crt}
+server_private_key_path=${WEBSOCKET_GATEWAY_TLS_PRIVATE_KEY_PATH:-/home/settiy/routerunner/certs/websocket-gateway.key}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
 

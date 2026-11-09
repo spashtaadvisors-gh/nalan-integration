@@ -1084,6 +1084,7 @@ func main() {
 		Addr: cfg.listenAddress, Handler: gateway.routes(db, redisClient),
 		ReadHeaderTimeout: 5 * time.Second, TLSConfig: tlsConfig,
 	}
+	log.Printf("websocket gateway starting HTTPS listener on %s", cfg.listenAddress)
 	serverErrors := make(chan error, 1)
 	go func() {
 		serverErrors <- server.ListenAndServeTLS(cfg.certFile, cfg.keyFile)

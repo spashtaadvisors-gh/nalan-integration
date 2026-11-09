@@ -28,13 +28,20 @@ to this service over the private Docker network using HTTP.
 ## Database
 
 The service uses the current application schema from `lib/db`, including
-`users`, `profiles`, `trusted_mobile_devices`, and `mobile_sessions`. The
-consolidated `sql/postgres-ddl.sql` also creates `mobile_auth_challenges` for
-new database setups. Existing databases that do not yet have that table should
-apply `migrations/001_mobile_auth_challenges.sql` once before starting the
-service. The challenge table stores only an HMAC-SHA-256 of each OTP; challenges
-expire after five minutes, allow at most five verification attempts, and are
-deleted after 24 hours.
+`users`, `profiles`, `trusted_mobile_devices`, and `mobile_sessions`.
+`users.user_id` is the canonical UUID used across the services. The auth
+response retains its existing `user.id` JSON field for client compatibility.
+The consolidated `sql/postgres-ddl.sql` also creates
+`mobile_auth_challenges` for new database setups. Apply the migration to an
+existing database that does not yet have the table, from the repository root:
+
+```sh
+psql "$PSQL_DATABASE_URL" -f mobile_auth_service/migrations/001_mobile_auth_challenges.sql
+```
+
+The challenge table stores only an HMAC-SHA-256 of each OTP; challenges expire
+after five minutes, allow at most five verification attempts, and are deleted
+after 24 hours.
 
 Point the service at the shared PostgreSQL database used by the mobile auth
 and delivery services.
@@ -56,9 +63,10 @@ Optional:
   body with `phone` and `code`)
 - `SMS_PROVIDER_BEARER_TOKEN` (required in production; sent as bearer auth)
 
-The SMS provider must return a 2xx response. The service sends no OTP or
-installation secrets to logs. In development only, `/auth/start` returns a
-`debugCode` to support testing until a real SMS provider is configured.
+The SMS provider must return a 2xx response in production. In development,
+external SMS delivery is skipped; `/api/mobile/auth/start` logs the OTP and
+returns it as `debugCode` for local testing. Never use development mode in
+production, because development OTPs are exposed in logs and responses.
 
 ## Run
 

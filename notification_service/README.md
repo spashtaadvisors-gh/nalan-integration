@@ -50,9 +50,13 @@ REDIS_URL=redis://redis:6379/0
 REDIS_CONNECTION_PREFIX=routerunner:ws
 KAFKA_ENDPOINT=kafka:9092
 KAFKA_NOTIFICATION_CONSUMER_GROUP=delivery-notifications
+KAFKA_SSL_CA_FILE=/path/to/kafka-broker_pubk.crt
 ```
 
-Kafka connections use SASL_SSL with SCRAM-SHA-512. Gateway calls use TLS
+Kafka connections use SASL_SSL with SCRAM-SHA-512 and trust the configured CA
+in addition to the system roots. The startup script mounts the certificate
+specified by `KAFKA_SSL_CA_FILE` (default
+`certs/kafka-broker_pubk.crt`) into the container. Gateway calls use TLS
 encryption without validating the gateway server certificate.
 
 ## Build and run

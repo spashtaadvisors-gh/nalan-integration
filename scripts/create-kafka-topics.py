@@ -8,6 +8,7 @@ import asyncio
 import os
 import ssl
 from collections.abc import Sequence
+from pathlib import Path
 
 from aiokafka.admin import AIOKafkaAdminClient, NewTopic
 from aiokafka.errors import TopicAlreadyExistsError
@@ -64,7 +65,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ssl-cafile",
         default=os.getenv("KAFKA_SSL_CA_FILE"),
-        help="CA certificate file for SSL connections (default: KAFKA_SSL_CAFILE or KAFKA_SSL_CA_FILE)",
+        help="CA certificate file for SSL connections (default: KAFKA_SSL_CA_FILE)",
     )
     hostname_verification = parser.add_mutually_exclusive_group()
     hostname_verification.add_argument(
@@ -89,6 +90,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         not args.sasl_username or not args.sasl_password
     ):
         parser.error("SASL connections require --sasl-username and --sasl-password")
+    if args.security_protocol in {"SSL", "SASL_SSL"}:
+        if not args.ssl_cafile:
+            parser.error("SSL connections require --ssl-cafile or KAFKA_SSL_CA_FILE")
+        if not Path(args.ssl_cafile).is_file():
+            parser.error(
+                f"CA certificate file does not exist or is not a file: {args.ssl_cafile!r}. "
+                "Check --ssl-cafile or KAFKA_SSL_CA_FILE; relative paths are resolved "
+                "from the current working directory."
+            )
     return args
 
 
@@ -105,7 +115,7 @@ async def create_topics(args: argparse.Namespace) -> tuple[str, ...]:
         )
     if args.security_protocol in {"SSL", "SASL_SSL"}:
         if not args.ssl_cafile:
-            raise ValueError("SSL connections require --ssl-cafile or KAFKA_SSL_CAFILE")
+            raise ValueError("SSL connections require --ssl-cafile or KAFKA_SSL_CA_FILE")
         ssl_context = ssl.create_default_context(
             purpose=ssl.Purpose.SERVER_AUTH,
             cafile=args.ssl_cafile,
