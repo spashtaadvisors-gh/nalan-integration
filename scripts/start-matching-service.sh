@@ -49,6 +49,6 @@ docker run --detach \
   --env "REDIS_PARTNER_GEO_KEY=${REDIS_PARTNER_GEO_KEY:-routerunner:partners:locations}" \
   --env "REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY=${REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY:-partner-location-updated-at}" \
   --env "REDIS_AVAILABLE_PARTNERS_KEY=${REDIS_AVAILABLE_PARTNERS_KEY:-available-partners}" \
-  --env "PARTNER_LOCATION_MAX_AGE=${PARTNER_LOCATION_MAX_AGE:-2m}" \
+  --env "PARTNER_LOCATION_MAX_AGE=${PARTNER_LOCATION_MAX_AGE:-60m}" \
   --env "OFFER_TTL=${OFFER_TTL:-60s}" \
   "$image"

@@ -1,13 +1,25 @@
 # Matching service
 
 The matching service runs a Kafka consumer and a Gin REST API. It consumes
-`DeliveryRequested` messages from `delivery-events`, finds partners within one
-mile of the pickup, and filters them to available partners with an `ACTIVE`
-profile and a rating of at least 4.0. The five closest eligible partners
-receive `SENT` offers. Each offer and its `OfferSentToPartner` outbox event are
-written in one PostgreSQL transaction. The Kafka offset is committed only
-after that transaction succeeds; outbox publication is handled by the
+`DeliveryRequested` messages from `delivery-events`, searching for available
+partners within one mile, then expanding to two and three miles if no new
+eligible partners are found. Partners must have a fresh location, an `ACTIVE`
+profile, a rating of at least 4.0, and be in the availability set. The five
+closest eligible partners at the first successful radius receive `SENT`
+offers. Each offer and its `OfferSentToPartner` outbox event are written in
+one PostgreSQL transaction. The Kafka offset is committed only after matching
+and retry scheduling succeed; outbox publication is handled by the
 outbox-service.
+
+Retry scheduling is stored in the compacted
+`delivery-matching-retry-state` Kafka topic, not PostgreSQL. If no eligible
+drivers are found within three miles, the service waits ten minutes and repeats
+the search from one mile. If offers are sent but none are accepted within ten
+minutes, it also rereads the original Kafka record and repeats the full
+one-to-three-mile search, excluding partners already offered the delivery.
+Acceptance, assignment, cancellation, and failure events clear the pending
+retry state. The retry-state topic is replayed on startup so pending retries
+survive service restarts.
 
 ## Redis data contract
 
@@ -21,8 +33,9 @@ consumer maintain:
 - A hash (default key `partner-location-updated-at`) mapping partner UUIDs to
   UTC RFC3339 timestamps (legacy Unix-millisecond values are also accepted).
   Locations older than `PARTNER_LOCATION_MAX_AGE` are ignored.
-- An availability set (default key `available-partners`) containing currently
-  available partner UUIDs.
+- An availability set (default key `available-partners`) containing partner
+  UUIDs added by accepted location pings. The Location Service adds a partner
+  to this set atomically with its latest location and timestamp.
 
 These keys can be changed with `REDIS_PARTNER_GEO_KEY`,
 `REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY`, and
@@ -71,7 +84,7 @@ REDIS_URL=redis://redis:6379/0
 KAFKA_ENDPOINT=kafka:9092
 KAFKA_SSL_CA_FILE=/path/to/kafka-broker_pubk.crt
 LISTEN_ADDR=:8443
-PARTNER_LOCATION_MAX_AGE=2m
+PARTNER_LOCATION_MAX_AGE=60m
 OFFER_TTL=60s
 ```
 
@@ -82,7 +95,9 @@ files must be mounted into the container; they are not packaged in the image. Th
 certificates there and accepts host paths through
 `MATCHING_TLS_CERTIFICATE_PATH` and `MATCHING_TLS_PRIVATE_KEY_PATH`.
 
-The consumer uses the `delivery-matching` group for `delivery-events`. Kafka
+The consumer uses the `delivery-matching` group for `delivery-events`. The
+`delivery-matching-retry-state` topic must be provisioned as a one-partition
+compacted topic; `scripts/setup-kafka.sh` creates it with these settings. Kafka
 connections use SASL_SSL with SCRAM-SHA-512 and trust the configured CA in
 addition to the system roots. The startup script mounts the certificate
 specified by `KAFKA_SSL_CA_FILE` (default

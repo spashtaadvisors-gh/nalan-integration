@@ -7,7 +7,26 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/redis/go-redis/v9"
 )
+
+type fakeLocationRedis struct {
+	script string
+	keys   []string
+	args   []interface{}
+	err    error
+}
+
+func (client *fakeLocationRedis) Eval(ctx context.Context, script string, keys []string, args ...interface{}) *redis.Cmd {
+	client.script = script
+	client.keys = append([]string(nil), keys...)
+	client.args = append([]interface{}(nil), args...)
+	command := redis.NewCmd(ctx)
+	command.SetErr(client.err)
+	return command
+}
 
 type fakeLocationStore struct {
 	location        partnerLocation
@@ -30,6 +49,56 @@ func (store *fakeLocationStore) Upsert(_ context.Context, location partnerLocati
 	store.upsertCallCount++
 	store.location = location
 	return store.err
+}
+
+func TestRedisLocationUpsertAddsPartnerToAvailabilitySet(t *testing.T) {
+	client := &fakeLocationRedis{}
+	store := redisLocationStore{
+		client:          client,
+		geoKey:          "partner-locations",
+		timestampKey:    "partner-location-updated-at",
+		availabilityKey: "available-partners",
+	}
+	location := partnerLocation{
+		PartnerID: "7d047326-3289-4a6e-88db-c35ed10865b2",
+		Latitude:  37.3,
+		Longitude: -121.8,
+		Timestamp: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC),
+	}
+	if err := store.Upsert(context.Background(), location); err != nil {
+		t.Fatalf("Upsert returned error: %v", err)
+	}
+	if len(client.keys) != 3 || client.keys[2] != "available-partners" {
+		t.Fatalf("Redis keys = %v, want availability set as third key", client.keys)
+	}
+	if !strings.Contains(client.script, `redis.call("SADD", KEYS[3], ARGV[1])`) {
+		t.Fatalf("Redis upsert script does not add the partner to the availability set")
+	}
+	if len(client.args) != 5 || client.args[0] != location.PartnerID {
+		t.Fatalf("Redis script arguments = %v, want partner UUID as first argument", client.args)
+	}
+}
+
+func TestLoadSettingsConfiguresRedisAvailabilityKey(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
+	t.Setenv("REDIS_URL", "redis://localhost:6379/0")
+	t.Setenv("REDIS_AVAILABLE_PARTNERS_KEY", "")
+	value, err := loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings returned error: %v", err)
+	}
+	if value.availabilityKey != "available-partners" {
+		t.Fatalf("availability key = %q, want available-partners", value.availabilityKey)
+	}
+
+	t.Setenv("REDIS_AVAILABLE_PARTNERS_KEY", "available_partners")
+	value, err = loadSettings()
+	if err != nil {
+		t.Fatalf("loadSettings with custom key returned error: %v", err)
+	}
+	if value.availabilityKey != "available_partners" {
+		t.Fatalf("availability key = %q, want configured key", value.availabilityKey)
+	}
 }
 
 func TestLocationPingAuthenticatesAndUpsertsSessionPartner(t *testing.T) {

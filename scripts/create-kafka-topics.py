@@ -14,9 +14,11 @@ from aiokafka.admin import AIOKafkaAdminClient, NewTopic
 from aiokafka.errors import TopicAlreadyExistsError
 
 
+MATCHING_RETRY_STATE_TOPIC = "delivery-matching-retry-state"
 TOPICS: tuple[str, ...] = (
     "delivery-events",
     "partner.location.v1",
+    MATCHING_RETRY_STATE_TOPIC,
 )
 
 
@@ -139,8 +141,11 @@ async def create_topics(args: argparse.Namespace) -> tuple[str, ...]:
         new_topics = [
             NewTopic(
                 name=topic,
-                num_partitions=args.partitions,
+                num_partitions=1 if topic == MATCHING_RETRY_STATE_TOPIC else args.partitions,
                 replication_factor=args.replication_factor,
+                topic_configs={"cleanup.policy": "compact"}
+                if topic == MATCHING_RETRY_STATE_TOPIC
+                else None,
             )
             for topic in missing_topics
         ]

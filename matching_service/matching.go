@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,14 +21,33 @@ import (
 )
 
 const (
-	deliveryEventsTopic = "delivery-events"
-	offersPerDelivery   = 5
+	deliveryEventsTopic       = "delivery-events"
+	matchingRetryStateTopic   = "delivery-matching-retry-state"
+	initialSearchRadiusMiles  = 1.0
+	secondSearchRadiusMiles   = 2.0
+	thirdSearchRadiusMiles    = 3.0
+	offersPerDelivery         = 5
+	matchingRetryDelay        = 10 * time.Minute
+	matchingRetryFailureDelay = 30 * time.Second
+	retryStateReadTimeout     = time.Second
 )
 
+var matchingSearchRadiiMiles = [...]float64{
+	initialSearchRadiusMiles,
+	secondSearchRadiusMiles,
+	thirdSearchRadiusMiles,
+}
+
 type matchingService struct {
-	db     *gorm.DB
-	redis  redis.UniversalClient
-	config settings
+	db               *gorm.DB
+	redis            redis.UniversalClient
+	retryStateWriter kafkaMessageWriter
+	config           settings
+	retryStateMu     *sync.Mutex
+}
+
+type kafkaMessageWriter interface {
+	WriteMessages(context.Context, ...kafka.Message) error
 }
 
 type deliveryRequestedEvent struct {
@@ -146,17 +166,57 @@ type nearbyPartner struct {
 	Distance float64
 }
 
-func (service matchingService) consumeDeliveryEvents(ctx context.Context, reader *kafka.Reader) error {
+type matchingRetryState struct {
+	DeliveryID string    `json:"deliveryId"`
+	EventTopic string    `json:"eventTopic"`
+	Partition  int       `json:"partition"`
+	Offset     int64     `json:"offset"`
+	RetryAt    time.Time `json:"retryAt"`
+}
+
+func (service *matchingService) consumeDeliveryEvents(ctx context.Context, reader *kafka.Reader) error {
 	return consumeKafka(ctx, reader, func(ctx context.Context, message kafka.Message) error {
 		var event deliveryRequestedEvent
 		if err := json.Unmarshal(message.Value, &event); err != nil {
 			return fmt.Errorf("decode delivery event at offset %d: %w", message.Offset, err)
 		}
-		if event.eventType() != "DeliveryRequested" {
-			return nil
-		}
-		if err := service.matchDelivery(ctx, event); err != nil {
-			return fmt.Errorf("match delivery event at offset %d: %w", message.Offset, err)
+		switch event.eventType() {
+		case "DeliveryRequested":
+			radiusMiles, found, err := service.matchDeliveryAtRadii(ctx, event)
+			if err != nil {
+				return fmt.Errorf("match delivery event at offset %d: %w", message.Offset, err)
+			}
+			deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
+			if err != nil {
+				return fmt.Errorf("invalid delivery ID in event at offset %d: %w", message.Offset, err)
+			}
+			if err := service.writeRetryState(ctx, matchingRetryState{
+				DeliveryID: deliveryID.String(),
+				EventTopic: message.Topic,
+				Partition:  message.Partition,
+				Offset:     message.Offset,
+				RetryAt:    time.Now().UTC().Add(matchingRetryDelay),
+			}); err != nil {
+				return fmt.Errorf("schedule matching retry for delivery %s: %w", deliveryID, err)
+			}
+			if found {
+				log.Printf("delivery %s matched at %.1f miles; retrying in %s if no driver accepts",
+					deliveryID, radiusMiles, matchingRetryDelay)
+			} else {
+				log.Printf("no available drivers found within 3 miles for delivery %s; retrying in %s",
+					deliveryID, matchingRetryDelay)
+			}
+		case "OfferAcceptedByPartner", "DeliveryAssigned", "DeliveryCancelled", "DeliveryFailed":
+			deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
+			if err != nil {
+				return fmt.Errorf("invalid delivery ID in %s event at offset %d: %w", event.eventType(), message.Offset, err)
+			}
+			service.retryStateMu.Lock()
+			if err := service.deleteRetryState(ctx, deliveryID); err != nil {
+				service.retryStateMu.Unlock()
+				return fmt.Errorf("clear matching retry for delivery %s: %w", deliveryID, err)
+			}
+			service.retryStateMu.Unlock()
 		}
 		return nil
 	})
@@ -180,27 +240,221 @@ func consumeKafka(ctx context.Context, reader *kafka.Reader, handle func(context
 	}
 }
 
-func (service matchingService) matchDelivery(ctx context.Context, event deliveryRequestedEvent) error {
+func (service *matchingService) consumeRetryStates(ctx context.Context, reader *kafka.Reader) error {
+	states := make(map[string]matchingRetryState)
+	for {
+		readCtx, cancel := context.WithTimeout(ctx, retryStateReadTimeout)
+		message, err := reader.FetchMessage(readCtx)
+		cancel()
+		if err == nil {
+			if err := applyRetryStateRecord(message, states); err != nil {
+				return fmt.Errorf("apply matching retry-state record: %w", err)
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			if err := service.processDueRetries(ctx, states); err != nil {
+				return err
+			}
+			continue
+		}
+		return fmt.Errorf("fetch matching retry-state record: %w", err)
+	}
+}
+
+func applyRetryStateRecord(message kafka.Message, states map[string]matchingRetryState) error {
+	key := string(message.Key)
+	if key == "" {
+		return errors.New("matching retry-state record has an empty key")
+	}
+	if len(message.Value) == 0 {
+		delete(states, key)
+		return nil
+	}
+	var state matchingRetryState
+	if err := json.Unmarshal(message.Value, &state); err != nil {
+		return fmt.Errorf("decode matching retry state for key %q: %w", key, err)
+	}
+	if state.DeliveryID != key || state.EventTopic != deliveryEventsTopic ||
+		state.Partition < 0 || state.Offset < 0 || state.RetryAt.IsZero() {
+		return fmt.Errorf("invalid matching retry state for key %q", key)
+	}
+	deliveryID, err := uuid.Parse(key)
+	if err != nil || deliveryID.String() != key {
+		return fmt.Errorf("invalid delivery UUID in matching retry-state key %q", key)
+	}
+	states[key] = state
+	return nil
+}
+
+func (service *matchingService) processDueRetries(
+	ctx context.Context,
+	states map[string]matchingRetryState,
+) error {
+	service.retryStateMu.Lock()
+	defer service.retryStateMu.Unlock()
+
+	now := time.Now().UTC()
+	keys := make([]string, 0, len(states))
+	for key, state := range states {
+		if !state.RetryAt.After(now) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		state := states[key]
+		event, err := service.readRequestedEvent(ctx, state)
+		if err != nil {
+			return fmt.Errorf("reload Kafka request for delivery %s: %w", state.DeliveryID, err)
+		}
+		radiusMiles, found, err := service.matchDeliveryAtRadii(ctx, event)
+		if err != nil {
+			state.RetryAt = now.Add(matchingRetryFailureDelay)
+			if writeErr := service.writeRetryState(ctx, state); writeErr != nil {
+				return fmt.Errorf("reschedule retry for delivery %s after matching error %v: %w",
+					state.DeliveryID, err, writeErr)
+			}
+			log.Printf("matching retry failed for delivery %s; retrying after %s: %v",
+				state.DeliveryID, matchingRetryFailureDelay, err)
+			states[key] = state
+			continue
+		}
+		state.RetryAt = now.Add(matchingRetryDelay)
+		if err := service.writeRetryState(ctx, state); err != nil {
+			return fmt.Errorf("schedule next matching retry for delivery %s: %w", state.DeliveryID, err)
+		}
+		if found {
+			log.Printf("reprocessed delivery %s from Kafka; offers sent at %.1f miles, retrying in %s if none are accepted",
+				state.DeliveryID, radiusMiles, matchingRetryDelay)
+		} else {
+			log.Printf("no available drivers found within 3 miles for delivery %s; retrying in %s",
+				state.DeliveryID, matchingRetryDelay)
+		}
+		states[key] = state
+	}
+	return nil
+}
+
+func (service matchingService) readRequestedEvent(
+	ctx context.Context,
+	state matchingRetryState,
+) (deliveryRequestedEvent, error) {
+	reader, err := newKafkaPartitionReader(service.config, state.EventTopic, state.Partition, state.Offset)
+	if err != nil {
+		return deliveryRequestedEvent{}, err
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			log.Printf("close Kafka replay reader for delivery %s: %v", state.DeliveryID, err)
+		}
+	}()
+	message, err := reader.FetchMessage(ctx)
+	if err != nil {
+		return deliveryRequestedEvent{}, fmt.Errorf("fetch Kafka offset %d: %w", state.Offset, err)
+	}
+	if message.Offset != state.Offset {
+		return deliveryRequestedEvent{}, fmt.Errorf("read Kafka offset %d, want %d", message.Offset, state.Offset)
+	}
+	var event deliveryRequestedEvent
+	if err := json.Unmarshal(message.Value, &event); err != nil {
+		return deliveryRequestedEvent{}, fmt.Errorf("decode Kafka request at offset %d: %w", state.Offset, err)
+	}
 	deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
 	if err != nil {
-		return fmt.Errorf("invalid delivery ID: %w", err)
+		return deliveryRequestedEvent{}, fmt.Errorf("invalid delivery ID in Kafka request at offset %d: %w", state.Offset, err)
+	}
+	if event.eventType() != "DeliveryRequested" || deliveryID.String() != state.DeliveryID {
+		return deliveryRequestedEvent{}, fmt.Errorf("Kafka offset %d is not the expected delivery request", state.Offset)
+	}
+	return event, nil
+}
+
+func (service matchingService) writeRetryState(ctx context.Context, state matchingRetryState) error {
+	payload, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("serialize matching retry state: %w", err)
+	}
+	if err := service.retryStateWriter.WriteMessages(ctx, kafka.Message{
+		Topic: matchingRetryStateTopic,
+		Key:   []byte(state.DeliveryID),
+		Value: payload,
+		Time:  time.Now().UTC(),
+	}); err != nil {
+		return fmt.Errorf("write matching retry state to Kafka: %w", err)
+	}
+	return nil
+}
+
+func (service matchingService) deleteRetryState(ctx context.Context, deliveryID uuid.UUID) error {
+	if err := service.retryStateWriter.WriteMessages(ctx, kafka.Message{
+		Topic: matchingRetryStateTopic,
+		Key:   []byte(deliveryID.String()),
+		Value: nil,
+		Time:  time.Now().UTC(),
+	}); err != nil {
+		return fmt.Errorf("delete matching retry state from Kafka: %w", err)
+	}
+	return nil
+}
+
+func (service matchingService) matchDeliveryAtRadii(
+	ctx context.Context,
+	event deliveryRequestedEvent,
+) (float64, bool, error) {
+	return matchAtSearchRadii(matchingSearchRadiiMiles[:], func(radiusMiles float64) (bool, error) {
+		return service.matchDelivery(ctx, event, radiusMiles)
+	})
+}
+
+func matchAtSearchRadii(
+	radii []float64,
+	match func(float64) (bool, error),
+) (float64, bool, error) {
+	for _, radiusMiles := range radii {
+		found, err := match(radiusMiles)
+		if err != nil {
+			return radiusMiles, false, err
+		}
+		if found {
+			return radiusMiles, true, nil
+		}
+	}
+	if len(radii) == 0 {
+		return 0, false, nil
+	}
+	return radii[len(radii)-1], false, nil
+}
+
+func (service matchingService) matchDelivery(
+	ctx context.Context,
+	event deliveryRequestedEvent,
+	radiusMiles float64,
+) (bool, error) {
+	deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
+	if err != nil {
+		return false, fmt.Errorf("invalid delivery ID: %w", err)
 	}
 	latitude, longitude, err := event.pickupCoordinates()
 	if err != nil {
-		return err
+		return false, err
 	}
 	locations, err := service.redis.GeoSearchLocation(ctx, service.config.locationKey, &redis.GeoSearchLocationQuery{
 		GeoSearchQuery: redis.GeoSearchQuery{
 			Longitude:  longitude,
 			Latitude:   latitude,
-			Radius:     1,
+			Radius:     radiusMiles,
 			RadiusUnit: "mi",
 			Sort:       "ASC",
 		},
 		WithDist: true,
 	}).Result()
 	if err != nil {
-		return fmt.Errorf("search nearby partner locations: %w", err)
+		return false, fmt.Errorf("search nearby partner locations: %w", err)
 	}
 
 	now := time.Now().UTC()
@@ -216,20 +470,20 @@ func (service matchingService) matchDelivery(ctx context.Context, event delivery
 			if errors.Is(err, redis.Nil) {
 				continue
 			}
-			return fmt.Errorf("read location freshness for partner %s: %w", partnerID, err)
+			return false, fmt.Errorf("read location freshness for partner %s: %w", partnerID, err)
 		}
 		capturedAt, err := parseLocationTimestamp(updatedAt)
 		if err != nil {
-			return fmt.Errorf("invalid location timestamp for partner %s: %w", partnerID, err)
+			return false, fmt.Errorf("invalid location timestamp for partner %s: %w", partnerID, err)
 		}
-		if capturedAt.After(now.Add(30*time.Second)) || now.Sub(capturedAt) > service.config.locationMaxAge {
+		if !isLocationFresh(capturedAt, now, service.config.locationMaxAge) {
 			continue
 		}
 
 		nearby = append(nearby, nearbyPartner{ID: partnerID, Distance: location.Dist})
 	}
 	if len(nearby) == 0 {
-		return service.persistOffers(ctx, deliveryID, nil)
+		return false, nil
 	}
 
 	partnerIDs := make([]uuid.UUID, 0, len(nearby))
@@ -240,7 +494,7 @@ func (service matchingService) matchDelivery(ctx context.Context, event delivery
 	if err := service.db.WithContext(ctx).
 		Where("user_id IN ? AND rating >= ? AND status = ?", partnerIDs, 4.0, "ACTIVE").
 		Find(&eligible).Error; err != nil {
-		return fmt.Errorf("load qualified delivery partners: %w", err)
+		return false, fmt.Errorf("load qualified delivery partners: %w", err)
 	}
 	qualified := make(map[uuid.UUID]struct{}, len(eligible))
 	for _, partner := range eligible {
@@ -252,13 +506,35 @@ func (service matchingService) matchDelivery(ctx context.Context, event delivery
 	for _, candidate := range nearby {
 		isAvailable, err := service.redis.SIsMember(ctx, service.config.availabilityKey, candidate.ID.String()).Result()
 		if err != nil {
-			return fmt.Errorf("check availability for partner %s: %w", candidate.ID, err)
+			return false, fmt.Errorf("check availability for partner %s: %w", candidate.ID, err)
 		}
 		if isAvailable {
 			available = append(available, candidate)
 		}
 	}
-	return service.persistOffers(ctx, deliveryID, selectTopPartners(available, offersPerDelivery))
+	if len(available) == 0 {
+		return false, nil
+	}
+	var existingOffers []deliveryOffer
+	if err := service.db.WithContext(ctx).
+		Select("partner_user_id").
+		Where("delivery_id = ?", deliveryID).
+		Find(&existingOffers).Error; err != nil {
+		return false, fmt.Errorf("load previously offered partners for delivery %s: %w", deliveryID, err)
+	}
+	previouslyOffered := make(map[uuid.UUID]struct{}, len(existingOffers))
+	for _, offer := range existingOffers {
+		previouslyOffered[offer.PartnerUserID] = struct{}{}
+	}
+	available = excludePreviouslyOffered(available, previouslyOffered)
+	if len(available) == 0 {
+		return false, nil
+	}
+	selected := selectTopPartners(available, offersPerDelivery)
+	if err := service.persistOffers(ctx, deliveryID, selected); err != nil {
+		return false, err
+	}
+	return len(selected) > 0, nil
 }
 
 func selectTopPartners(candidates []nearbyPartner, limit int) []nearbyPartner {
@@ -279,6 +555,16 @@ func filterEligible(candidates []nearbyPartner, qualified map[uuid.UUID]struct{}
 	return result
 }
 
+func excludePreviouslyOffered(candidates []nearbyPartner, previouslyOffered map[uuid.UUID]struct{}) []nearbyPartner {
+	result := candidates[:0]
+	for _, candidate := range candidates {
+		if _, ok := previouslyOffered[candidate.ID]; !ok {
+			result = append(result, candidate)
+		}
+	}
+	return result
+}
+
 func parseLocationTimestamp(value string) (time.Time, error) {
 	if timestamp, err := time.Parse(time.RFC3339Nano, value); err == nil {
 		return timestamp, nil
@@ -288,6 +574,10 @@ func parseLocationTimestamp(value string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("timestamp must be RFC3339 or Unix milliseconds: %w", err)
 	}
 	return time.UnixMilli(timestamp), nil
+}
+
+func isLocationFresh(capturedAt, now time.Time, maxAge time.Duration) bool {
+	return !capturedAt.After(now.Add(30*time.Second)) && now.Sub(capturedAt) <= maxAge
 }
 
 func (service matchingService) persistOffers(ctx context.Context, deliveryID uuid.UUID, candidates []nearbyPartner) error {

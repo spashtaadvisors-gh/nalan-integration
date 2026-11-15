@@ -17,7 +17,9 @@ HTTP listener publicly.
   and returns `needsRegistration`.
 - `PUT /api/profiles/me` completes registration for an authenticated user.
   First-time registration requires a `role` (`customer` or `driver`) and
-  `displayName`. It also supports the fields in the API `ProfileInput` schema.
+  `displayName`. Registering as a driver also creates a `delivery_partners`
+  row with vehicle type `CAR` and status `ACTIVE`, unless one already exists.
+  The endpoint also supports the fields in the API `ProfileInput` schema.
 - `GET /api/profiles/me` returns the authenticated user's profile.
 - `POST /api/mobile/auth/logout` revokes the bearer session.
 - `GET /healthz` checks the database connection.

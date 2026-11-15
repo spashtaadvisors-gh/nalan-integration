@@ -193,6 +193,16 @@ func (s *service) updateProfile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "could not save profile")
 		return
 	}
+	if role == "driver" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO delivery_partners (user_id, vehicle_type, status)
+			VALUES ($1, 'CAR', 'ACTIVE')
+			ON CONFLICT (user_id) DO NOTHING
+		`, userID); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "could not save delivery partner")
+			return
+		}
+	}
 	profile, err := loadProfile(ctx, tx, userID)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "could not load saved profile")
