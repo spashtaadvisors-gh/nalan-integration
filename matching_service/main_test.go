@@ -13,6 +13,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/google/uuid"
+	"github.com/segmentio/kafka-go"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -46,6 +47,7 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	t.Setenv("TLS_CERT_FILE", "/unexpected/cert")
 	t.Setenv("TLS_KEY_FILE", "/unexpected/key")
 	t.Setenv("REDIS_PARTNER_GEO_KEY", "")
+	t.Setenv("PARTNER_LOCATION_MAX_AGE", "")
 
 	value, err := loadSettings()
 	if err != nil {
@@ -59,6 +61,9 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	}
 	if value.locationKey != "routerunner:partners:locations" {
 		t.Errorf("location key = %q, want location service Redis GEO key", value.locationKey)
+	}
+	if value.locationMaxAge != 60*time.Minute {
+		t.Errorf("location max age = %s, want 60m", value.locationMaxAge)
 	}
 }
 
@@ -87,6 +92,80 @@ func TestParseLocationTimestampSupportsRFC3339AndLegacyMilliseconds(t *testing.T
 	}
 }
 
+func TestLocationFreshnessIncludesExactSixtyMinuteBoundary(t *testing.T) {
+	now := time.Date(2026, 11, 14, 16, 0, 0, 0, time.UTC)
+	if !isLocationFresh(now.Add(-60*time.Minute), now, 60*time.Minute) {
+		t.Fatal("location exactly 60 minutes old should be eligible")
+	}
+	if isLocationFresh(now.Add(-60*time.Minute-time.Nanosecond), now, 60*time.Minute) {
+		t.Fatal("location older than 60 minutes should be rejected")
+	}
+}
+
+func TestApplyRetryStateRecordReconstructsAndDeletesPendingState(t *testing.T) {
+	deliveryID := uuid.New()
+	state := matchingRetryState{
+		DeliveryID: deliveryID.String(),
+		EventTopic: deliveryEventsTopic,
+		Partition:  2,
+		Offset:     19,
+		RetryAt:    time.Now().UTC().Add(matchingRetryDelay),
+	}
+	payload, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("marshal retry state: %v", err)
+	}
+	states := make(map[string]matchingRetryState)
+	if err := applyRetryStateRecord(kafka.Message{Key: []byte(deliveryID.String()), Value: payload}, states); err != nil {
+		t.Fatalf("apply retry state: %v", err)
+	}
+	if got, ok := states[deliveryID.String()]; !ok || got.Offset != state.Offset {
+		t.Fatalf("restored retry state = %+v, present = %t", got, ok)
+	}
+	if err := applyRetryStateRecord(kafka.Message{Key: []byte(deliveryID.String())}, states); err != nil {
+		t.Fatalf("apply retry-state tombstone: %v", err)
+	}
+	if len(states) != 0 {
+		t.Fatalf("pending retry states = %d, want 0", len(states))
+	}
+}
+
+func TestMatchAtSearchRadiiExpandsOnlyWhenNoDriversAreFound(t *testing.T) {
+	var searched []float64
+	radii := []float64{1, 2, 3}
+	radius, found, err := matchAtSearchRadii(radii, func(radius float64) (bool, error) {
+		searched = append(searched, radius)
+		return radius == 2, nil
+	})
+	if err != nil {
+		t.Fatalf("matchAtSearchRadii returned error: %v", err)
+	}
+	if !found || radius != 2 {
+		t.Fatalf("match result = (%.1f, %t), want (2.0, true)", radius, found)
+	}
+	if len(searched) != 2 || searched[0] != 1 || searched[1] != 2 {
+		t.Fatalf("searched radii = %v, want [1 2]", searched)
+	}
+}
+
+func TestMatchAtSearchRadiiReturnsFalseAfterThreeMiles(t *testing.T) {
+	var searched []float64
+	radii := []float64{1, 2, 3}
+	radius, found, err := matchAtSearchRadii(radii, func(radius float64) (bool, error) {
+		searched = append(searched, radius)
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("matchAtSearchRadii returned error: %v", err)
+	}
+	if found || radius != 3 {
+		t.Fatalf("match result = (%.1f, %t), want (3.0, false)", radius, found)
+	}
+	if len(searched) != 3 {
+		t.Fatalf("searched radii = %v, want [1 2 3]", searched)
+	}
+}
+
 func TestSelectTopPartnersUsesNearestEligiblePartners(t *testing.T) {
 	candidates := make([]nearbyPartner, 6)
 	for index := range candidates {
@@ -101,6 +180,19 @@ func TestSelectTopPartnersUsesNearestEligiblePartners(t *testing.T) {
 			t.Errorf("selected partner distances are not ascending: %+v", got)
 			break
 		}
+	}
+}
+
+func TestExcludePreviouslyOfferedPartners(t *testing.T) {
+	offeredID := uuid.New()
+	newID := uuid.New()
+	candidates := []nearbyPartner{
+		{ID: offeredID, Distance: 0.2},
+		{ID: newID, Distance: 1.4},
+	}
+	got := excludePreviouslyOffered(candidates, map[uuid.UUID]struct{}{offeredID: {}})
+	if len(got) != 1 || got[0].ID != newID {
+		t.Fatalf("remaining candidates = %+v, want only %s", got, newID)
 	}
 }
 

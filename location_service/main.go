@@ -42,24 +42,27 @@ if current then
 end
 redis.call("GEOADD", KEYS[1], ARGV[2], ARGV[3], ARGV[1])
 redis.call("HSET", KEYS[2], ARGV[1], ARGV[4])
+redis.call("SADD", KEYS[3], ARGV[1])
 return 1
 `
 
 type settings struct {
-	redisURL      string
-	geoKey        string
-	timestampKey  string
-	databaseURL   string
-	listenAddress string
+	redisURL        string
+	geoKey          string
+	timestampKey    string
+	availabilityKey string
+	databaseURL     string
+	listenAddress   string
 }
 
 func loadSettings() (settings, error) {
 	value := settings{
-		redisURL:      envOrDefault("REDIS_URL", "redis://redis:6379/0"),
-		geoKey:        envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
-		timestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
-		databaseURL:   strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		listenAddress: envOrDefault("LISTEN_ADDR", ":8081"),
+		redisURL:        envOrDefault("REDIS_URL", "redis://redis:6379/0"),
+		geoKey:          envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
+		timestampKey:    envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
+		availabilityKey: envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
+		databaseURL:     strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		listenAddress:   envOrDefault("LISTEN_ADDR", ":8081"),
 	}
 	if value.databaseURL == "" {
 		return settings{}, errors.New("DATABASE_URL is required")
@@ -134,16 +137,21 @@ func (auth postgresLocationAuthenticator) AuthenticateDriver(ctx context.Context
 	return userID, nil
 }
 
+type locationRedis interface {
+	Eval(context.Context, string, []string, ...interface{}) *redis.Cmd
+}
+
 type redisLocationStore struct {
-	client       *redis.Client
-	geoKey       string
-	timestampKey string
+	client          locationRedis
+	geoKey          string
+	timestampKey    string
+	availabilityKey string
 }
 
 func (store redisLocationStore) Upsert(ctx context.Context, location partnerLocation) error {
 	timestamp := location.Timestamp.UTC().Format("2006-01-02T15:04:05.000000000Z")
 	err := store.client.Eval(ctx, upsertLocationScript,
-		[]string{store.geoKey, store.timestampKey},
+		[]string{store.geoKey, store.timestampKey, store.availabilityKey},
 		location.PartnerID,
 		location.Longitude,
 		location.Latitude,
@@ -334,9 +342,10 @@ func run(ctx context.Context) error {
 		}
 	}
 	store := redisLocationStore{
-		client:       redisClient,
-		geoKey:       value.geoKey,
-		timestampKey: value.timestampKey,
+		client:          redisClient,
+		geoKey:          value.geoKey,
+		timestampKey:    value.timestampKey,
+		availabilityKey: value.availabilityKey,
 	}
 	locationAPI := locationAPI{auth: postgresLocationAuthenticator{db: db}, store: store}
 	server := &http.Server{
@@ -352,8 +361,8 @@ func run(ctx context.Context) error {
 	go func() {
 		serverErrors <- server.ListenAndServe()
 	}()
-	log.Printf("location service started http_addr=%s redis_geo_key=%s",
-		value.listenAddress, value.geoKey)
+	log.Printf("location service started http_addr=%s redis_geo_key=%s redis_availability_key=%s",
+		value.listenAddress, value.geoKey, value.availabilityKey)
 	select {
 	case err := <-serverErrors:
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

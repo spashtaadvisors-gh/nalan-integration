@@ -92,6 +92,12 @@ main() {
       && kafka_acls --add \
         --allow-principal "User:${KAFKA_MATCHING_SERVICE_USERNAME}" \
         --operation READ \
+        --operation WRITE \
+        --operation DESCRIBE \
+        --topic delivery-matching-retry-state \
+      && kafka_acls --add \
+        --allow-principal "User:${KAFKA_MATCHING_SERVICE_USERNAME}" \
+        --operation READ \
         --operation DESCRIBE \
         --topic partner.location.v1 \
       && kafka_acls --add \

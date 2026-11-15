@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -52,7 +53,7 @@ func loadSettings() (settings, error) {
 		locationKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
 		locationTimestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
 		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
-		locationMaxAge:        2 * time.Minute,
+		locationMaxAge:        60 * time.Minute,
 		offerTTL:              60 * time.Second,
 	}
 	for name, configured := range map[string]string{
@@ -103,11 +104,7 @@ func normalizeDatabaseURL(databaseURL string) string {
 }
 
 func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) {
-	mechanism, err := scram.Mechanism(scram.SHA512, value.kafkaUsername, value.kafkaPassword)
-	if err != nil {
-		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
-	}
-	tlsConfig, err := newKafkaTLSConfig(value.kafkaCAFile)
+	dialer, err := newKafkaDialer(value)
 	if err != nil {
 		return nil, err
 	}
@@ -116,12 +113,64 @@ func newKafkaReader(value settings, topic, group string) (*kafka.Reader, error) 
 		Topic:       topic,
 		GroupID:     group,
 		StartOffset: kafka.FirstOffset,
-		Dialer: &kafka.Dialer{
-			Timeout:       10 * time.Second,
-			SASLMechanism: mechanism,
-			TLS:           tlsConfig,
-		},
+		Dialer:      dialer,
 	}), nil
+}
+
+func newKafkaPartitionReader(value settings, topic string, partition int, offset int64) (*kafka.Reader, error) {
+	dialer, err := newKafkaDialer(value)
+	if err != nil {
+		return nil, err
+	}
+	reader := kafka.NewReader(kafka.ReaderConfig{
+		Brokers:     []string{value.kafkaEndpoint},
+		Topic:       topic,
+		Partition:   partition,
+		StartOffset: kafka.FirstOffset,
+		Dialer:      dialer,
+	})
+	if err := reader.SetOffset(offset); err != nil {
+		closeErr := reader.Close()
+		if closeErr != nil {
+			return nil, fmt.Errorf("seek Kafka reader to offset %d: %w (close reader: %v)", offset, err, closeErr)
+		}
+		return nil, fmt.Errorf("seek Kafka reader to offset %d: %w", offset, err)
+	}
+	return reader, nil
+}
+
+func newKafkaDialer(value settings) (*kafka.Dialer, error) {
+	mechanism, err := scram.Mechanism(scram.SHA512, value.kafkaUsername, value.kafkaPassword)
+	if err != nil {
+		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
+	}
+	tlsConfig, err := newKafkaTLSConfig(value.kafkaCAFile)
+	if err != nil {
+		return nil, err
+	}
+	return &kafka.Dialer{
+		Timeout:       10 * time.Second,
+		SASLMechanism: mechanism,
+		TLS:           tlsConfig,
+	}, nil
+}
+
+func newKafkaWriter(value settings) (*kafka.Writer, error) {
+	dialer, err := newKafkaDialer(value)
+	if err != nil {
+		return nil, err
+	}
+	return &kafka.Writer{
+		Addr:         kafka.TCP(value.kafkaEndpoint),
+		Balancer:     &kafka.Hash{},
+		RequiredAcks: kafka.RequireAll,
+		Async:        false,
+		Transport: &kafka.Transport{
+			SASL:        dialer.SASLMechanism,
+			TLS:         dialer.TLS,
+			DialTimeout: dialer.Timeout,
+		},
+	}, nil
 }
 
 func newKafkaTLSConfig(caFile string) (*tls.Config, error) {
@@ -183,11 +232,28 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer deliveryReader.Close()
+	retryStateReader, err := newKafkaPartitionReader(value, matchingRetryStateTopic, 0, kafka.FirstOffset)
+	if err != nil {
+		return err
+	}
+	defer retryStateReader.Close()
+	retryStateWriter, err := newKafkaWriter(value)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := retryStateWriter.Close(); err != nil {
+			log.Printf("close matching retry-state Kafka writer: %v", err)
+		}
+	}()
 	tlsConfig, err := newServerTLSConfig(value)
 	if err != nil {
 		return err
 	}
-	service := matchingService{db: database, redis: redisClient, config: value}
+	service := matchingService{
+		db: database, redis: redisClient, retryStateWriter: retryStateWriter, config: value,
+		retryStateMu: &sync.Mutex{},
+	}
 	server := &http.Server{
 		Addr:              value.listenAddress,
 		Handler:           newRouter(api{db: database}),
@@ -199,8 +265,9 @@ func run(ctx context.Context) error {
 	}
 	workerCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
-	workerErrors := make(chan error, 1)
+	workerErrors := make(chan error, 2)
 	go func() { workerErrors <- service.consumeDeliveryEvents(workerCtx, deliveryReader) }()
+	go func() { workerErrors <- service.consumeRetryStates(workerCtx, retryStateReader) }()
 	serverErrors := make(chan error, 1)
 	go func() {
 		log.Printf("matching API listening with TLS on %s", value.listenAddress)

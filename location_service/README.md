@@ -8,10 +8,12 @@ the service derives the partner identity and timestamp itself.
 The GEO index key defaults to `routerunner:partners:locations`, with the
 partner UUID as its member and longitude/latitude as its coordinates. The
 service also writes the latest timestamp to the Redis hash
-`partner-location-updated-at`. These two writes are atomic. The timestamp is
+`partner-location-updated-at` and adds the authenticated partner UUID to the
+`available-partners` Redis set. These writes are atomic. The timestamp is
 stored as a fixed-precision UTC RFC3339 string so out-of-order pings,
 including timestamps within the same millisecond, cannot move a location
-backward. Equal or older pings are ignored.
+backward. Equal or older pings are ignored and do not modify the availability
+set.
 Existing freshness entries stored as Unix milliseconds are compared in their
 original millisecond format before being upgraded to the precise timestamp.
 
@@ -40,6 +42,7 @@ LISTEN_ADDR=:8081
 REDIS_URL=redis://redis:6379/0
 REDIS_PARTNER_GEO_KEY=routerunner:partners:locations
 REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY=partner-location-updated-at
+REDIS_AVAILABLE_PARTNERS_KEY=available-partners
 ```
 
 The service retries initial Redis and PostgreSQL connections with bounded

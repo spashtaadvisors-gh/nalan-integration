@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -9,6 +9,7 @@ services=(
   matching-service
   outbox-service
   notification-service
+  location-service
   websocket-gateway
 )
 
@@ -18,7 +19,7 @@ usage() {
 
 if [[ "$#" -ne 1 ]]; then
   usage
-  exit 2
+  return 2
 fi
 
 case "$1" in
@@ -48,6 +49,6 @@ case "$1" in
     ;;
   *)
     usage
-    exit 2
+    return 2
     ;;
 esac
