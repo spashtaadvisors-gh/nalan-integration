@@ -72,11 +72,34 @@ delivery's assigned partner. Successful reports return a
 `delivery.milestone.updated` message. Reports rejected by the Delivery
 Service return an `error` message.
 
+## Console WebSocket simulator
+
+The console simulator connects to `/ws`, prints every text or binary message
+received, and sends each non-empty line typed into the console as a WebSocket
+text message. It requires a valid Mobile Auth access token:
+
+```sh
+cd websocket_gateway
+export MOBILE_ACCESS_TOKEN='<valid access token>'
+go run ./cmd/ws-simulator -url wss://localhost:8445/ws -insecure
+```
+
+`-insecure` skips TLS certificate verification and should only be used for
+local development. To verify the gateway certificate instead, use
+`-ca /path/to/gateway-ca.pem`. Set `WS_GATEWAY_URL` to change the default URL,
+or pass `-url` directly. The simulator handles Gateway ping frames so the
+connection remains active; press Ctrl-D to disconnect. Enter raw JSON messages,
+for example:
+
+```json
+{"type":"delivery.pickedup","delivery_id":"<delivery UUID>"}
+```
+
 Redis stores each connection at
 `<REDIS_CONNECTION_PREFIX>:connection:<connection_id>`, with user and session
 sorted-set indexes at `<prefix>:user:<user_id>` and
-`<prefix>:session:<device_session_id>`. Connection records expire after 90
-seconds and are refreshed by WebSocket pong heartbeats every 25 seconds.
+`<prefix>:session:<device_session_id>`. Connection records expire after 120
+minutes and are refreshed by WebSocket pong heartbeats every 25 seconds.
 Connections are removed from Redis when the socket closes; stale index members
 are pruned during lookups.
 

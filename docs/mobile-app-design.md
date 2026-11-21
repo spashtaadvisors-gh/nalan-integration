@@ -243,7 +243,7 @@ connect, it writes a Redis hash at
 `routerunner:ws:connection:<connection_id>` containing `connection_id`,
 `user_id`, `device_session_id`, `gateway_url`, `connected_at`, and
 `last_seen_at`. The hash
-expires after 90 seconds and is refreshed on WebSocket pong heartbeats. Sorted
+expires after 120 minutes and is refreshed on WebSocket pong heartbeats. Sorted
 set indexes at `routerunner:ws:user:<user_id>` and
 `routerunner:ws:session:<device_session_id>` support lookup by account or
 revocable device session; entries are removed on disconnect and expired
