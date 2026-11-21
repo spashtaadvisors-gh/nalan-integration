@@ -34,7 +34,7 @@ const (
 	defaultDeliveryURL     = "https://delivery-service:8443"
 	defaultMobileAuthURL   = "http://mobile-auth-service:8080"
 	defaultLocationURL     = "http://location-service:8081"
-	connectionTTL          = 90 * time.Second
+	connectionTTL          = 120 * time.Minute
 	pingInterval           = 25 * time.Second
 	pongTimeout            = 60 * time.Second
 	maxMessageSize         = 16 * 1024
@@ -353,6 +353,12 @@ func (a postgresAuthenticator) Authenticate(ctx context.Context, token string) (
 			return identity{}, errInvalidToken
 		}
 		return identity{}, fmt.Errorf("look up mobile session: %w", err)
+	}
+	if _, err := uuid.Parse(result.UserID); err != nil {
+		return identity{}, fmt.Errorf("mobile session returned invalid user ID")
+	}
+	if _, err := uuid.Parse(result.DeviceSessionID); err != nil {
+		return identity{}, fmt.Errorf("mobile session returned invalid device session ID")
 	}
 	return result, nil
 }
@@ -719,6 +725,8 @@ func (g *gateway) serveWebSocket(w http.ResponseWriter, r *http.Request) {
 		_ = socket.Close()
 		return
 	}
+	log.Printf("websocket connection upgraded user_id=%s connection_id=%s device_session_id=%s",
+		record.UserID, record.ConnectionID, record.DeviceSessionID)
 	g.addConnection(record.ConnectionID, socket)
 	defer func() {
 		g.removeConnection(record.ConnectionID)

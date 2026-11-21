@@ -111,6 +111,12 @@ func newFakeRegistry() *fakeRegistry {
 	}
 }
 
+func TestConnectionTTLIs120Minutes(t *testing.T) {
+	if connectionTTL != 120*time.Minute {
+		t.Fatalf("connection TTL = %s, want 120m", connectionTTL)
+	}
+}
+
 func (r *fakeRegistry) Register(_ context.Context, record connectionRecord, ttl time.Duration) error {
 	if ttl != connectionTTL {
 		return errors.New("unexpected connection TTL")
