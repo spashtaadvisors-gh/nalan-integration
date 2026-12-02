@@ -69,9 +69,20 @@ func TestConnectAndRunLogsReceivedMessagesAndSendsConsoleInput(t *testing.T) {
 	}
 }
 
-func TestParseOptionsRequiresMobileAccessToken(t *testing.T) {
-	_, err := parseOptions(nil, func(string) string { return "" }, &strings.Builder{})
-	if err == nil || !strings.Contains(err.Error(), "MOBILE_ACCESS_TOKEN") {
+func TestParseOptionsRequiresTokenFlag(t *testing.T) {
+	_, err := parseOptions(nil, func(string) string { return "env-token" }, &strings.Builder{})
+	if err == nil || !strings.Contains(err.Error(), "-token") {
 		t.Fatalf("parseOptions error = %v, want missing-token error", err)
+	}
+}
+
+func TestParseOptionsAcceptsTokenFlag(t *testing.T) {
+	options, err := parseOptions([]string{"-token", "  user-token  "},
+		func(string) string { return "different-env-token" }, &strings.Builder{})
+	if err != nil {
+		t.Fatalf("parseOptions returned error: %v", err)
+	}
+	if options.token != "user-token" {
+		t.Errorf("token = %q, want trimmed flag value", options.token)
 	}
 }

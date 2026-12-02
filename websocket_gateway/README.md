@@ -76,13 +76,15 @@ Service return an `error` message.
 
 The console simulator connects to `/ws`, prints every text or binary message
 received, and sends each non-empty line typed into the console as a WebSocket
-text message. It requires a valid Mobile Auth access token:
+text message. Pass a valid Mobile Auth access token with `-token`:
 
 ```sh
 cd websocket_gateway
-export MOBILE_ACCESS_TOKEN='<valid access token>'
-go run ./cmd/ws-simulator -url wss://localhost:8445/ws -insecure
+go run ./cmd/ws-simulator -token '<valid access token>' -url wss://localhost:8445/ws -insecure
 ```
+
+Run separate simulator processes with each account's token to connect as a
+user and a driver at the same time.
 
 `-insecure` skips TLS certificate verification and should only be used for
 local development. To verify the gateway certificate instead, use
