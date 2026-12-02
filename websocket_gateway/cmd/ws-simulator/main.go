@@ -57,12 +57,12 @@ func run(args []string, input io.Reader, output, errorOutput io.Writer) error {
 func parseOptions(args []string, getenv func(string) string, errorOutput io.Writer) (clientOptions, error) {
 	options := clientOptions{
 		gatewayURL: defaultGatewayURL,
-		token:      strings.TrimSpace(getenv("MOBILE_ACCESS_TOKEN")),
 	}
 	flags := flag.NewFlagSet("ws-simulator", flag.ContinueOnError)
 	flags.SetOutput(errorOutput)
 	flags.StringVar(&options.gatewayURL, "url", envOrDefault("WS_GATEWAY_URL", defaultGatewayURL),
 		"WebSocket URL (default: WS_GATEWAY_URL or "+defaultGatewayURL+")")
+	flags.StringVar(&options.token, "token", "", "Mobile Auth access token")
 	flags.StringVar(&options.caFile, "ca", strings.TrimSpace(getenv("WEBSOCKET_GATEWAY_CA_FILE")),
 		"CA certificate PEM file for the gateway TLS certificate")
 	flags.BoolVar(&options.insecure, "insecure", false,
@@ -73,8 +73,9 @@ func parseOptions(args []string, getenv func(string) string, errorOutput io.Writ
 	if flags.NArg() != 0 {
 		return clientOptions{}, fmt.Errorf("unexpected positional arguments: %s", strings.Join(flags.Args(), " "))
 	}
+	options.token = strings.TrimSpace(options.token)
 	if options.token == "" {
-		return clientOptions{}, errors.New("MOBILE_ACCESS_TOKEN must contain a valid Mobile Auth access token")
+		return clientOptions{}, errors.New("-token must contain a valid Mobile Auth access token")
 	}
 	parsedURL, err := url.Parse(options.gatewayURL)
 	if err != nil || (parsedURL.Scheme != "wss" && parsedURL.Scheme != "ws") || parsedURL.Host == "" {
