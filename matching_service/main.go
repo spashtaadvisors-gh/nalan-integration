@@ -54,7 +54,7 @@ func loadSettings() (settings, error) {
 		locationTimestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
 		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
 		locationMaxAge:        60 * time.Minute,
-		offerTTL:              60 * time.Second,
+		offerTTL:              5 * time.Minute,
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL":                    value.databaseURL,

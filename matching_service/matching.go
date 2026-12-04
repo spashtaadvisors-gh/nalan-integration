@@ -21,15 +21,16 @@ import (
 )
 
 const (
-	deliveryEventsTopic       = "delivery-events"
-	matchingRetryStateTopic   = "delivery-matching-retry-state"
-	initialSearchRadiusMiles  = 1.0
-	secondSearchRadiusMiles   = 2.0
-	thirdSearchRadiusMiles    = 3.0
-	offersPerDelivery         = 5
-	matchingRetryDelay        = 10 * time.Minute
-	matchingRetryFailureDelay = 30 * time.Second
-	retryStateReadTimeout     = time.Second
+	deliveryEventsTopic        = "delivery-events"
+	matchingRetryStateTopic    = "delivery-matching-retry-state"
+	initialSearchRadiusMiles   = 1.0
+	secondSearchRadiusMiles    = 2.0
+	thirdSearchRadiusMiles     = 3.0
+	offersPerDelivery          = 5
+	matchingRetryDelay         = 10 * time.Minute
+	matchingNoDriverRetryDelay = 3 * time.Minute
+	matchingRetryFailureDelay  = 30 * time.Second
+	retryStateReadTimeout      = time.Second
 )
 
 var matchingSearchRadiiMiles = [...]float64{
@@ -195,7 +196,7 @@ func (service *matchingService) consumeDeliveryEvents(ctx context.Context, reade
 				EventTopic: message.Topic,
 				Partition:  message.Partition,
 				Offset:     message.Offset,
-				RetryAt:    time.Now().UTC().Add(matchingRetryDelay),
+				RetryAt:    time.Now().UTC().Add(retryDelayForMatch(found)),
 			}); err != nil {
 				return fmt.Errorf("schedule matching retry for delivery %s: %w", deliveryID, err)
 			}
@@ -204,7 +205,7 @@ func (service *matchingService) consumeDeliveryEvents(ctx context.Context, reade
 					deliveryID, radiusMiles, matchingRetryDelay)
 			} else {
 				log.Printf("no available drivers found within 3 miles for delivery %s; retrying in %s",
-					deliveryID, matchingRetryDelay)
+					deliveryID, matchingNoDriverRetryDelay)
 			}
 		case "OfferAcceptedByPartner", "DeliveryAssigned", "DeliveryCancelled", "DeliveryFailed":
 			deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
@@ -324,7 +325,7 @@ func (service *matchingService) processDueRetries(
 			states[key] = state
 			continue
 		}
-		state.RetryAt = now.Add(matchingRetryDelay)
+		state.RetryAt = now.Add(retryDelayForMatch(found))
 		if err := service.writeRetryState(ctx, state); err != nil {
 			return fmt.Errorf("schedule next matching retry for delivery %s: %w", state.DeliveryID, err)
 		}
@@ -333,7 +334,7 @@ func (service *matchingService) processDueRetries(
 				state.DeliveryID, radiusMiles, matchingRetryDelay)
 		} else {
 			log.Printf("no available drivers found within 3 miles for delivery %s; retrying in %s",
-				state.DeliveryID, matchingRetryDelay)
+				state.DeliveryID, matchingNoDriverRetryDelay)
 		}
 		states[key] = state
 	}
@@ -428,6 +429,13 @@ func matchAtSearchRadii(
 		return 0, false, nil
 	}
 	return radii[len(radii)-1], false, nil
+}
+
+func retryDelayForMatch(found bool) time.Duration {
+	if found {
+		return matchingRetryDelay
+	}
+	return matchingNoDriverRetryDelay
 }
 
 func (service matchingService) matchDelivery(

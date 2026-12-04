@@ -383,7 +383,7 @@ func TestGatewayProxiesPartnerLocationWithoutTrustingIdentityHeaders(t *testing.
 func TestWebSocketDeliveryMilestonesCallDeliveryService(t *testing.T) {
 	const deliveryID = "7d047326-3289-4a6e-88db-c35ed10865b2"
 	deliveryService := &fakeDeliveryService{
-		milestones: make(chan milestoneCall, 2),
+		milestones: make(chan milestoneCall, 4),
 		status:     http.StatusOK,
 	}
 	gateway := newGateway(&fakeAuthenticator{identity: identity{
@@ -410,7 +410,9 @@ func TestWebSocketDeliveryMilestonesCallDeliveryService(t *testing.T) {
 		eventType   string
 		status      string
 	}{
+		{"delivery.arrived_at_pickup", "PartnerArrivedAtPickup", "ASSIGNED"},
 		{"delivery.pickedup", "ItemPickedUp", "PICKED_UP"},
+		{"delivery.arrived_at_dropoff", "PartnerArrivedAtDropoff", "PICKED_UP"},
 		{"delivery.delivered", "ItemDelivered", "DELIVERED"},
 	} {
 		deliveryService.body = []byte(`{"delivery_id":"` + deliveryID +

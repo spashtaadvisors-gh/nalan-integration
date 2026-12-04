@@ -58,19 +58,22 @@ Authenticated delivery partners can report pickup and delivery milestones on
 the same WebSocket:
 
 ```json
+{"type":"delivery.arrived_at_pickup","delivery_id":"<delivery UUID>"}
 {"type":"delivery.pickedup","delivery_id":"<delivery UUID>"}
+{"type":"delivery.arrived_at_dropoff","delivery_id":"<delivery UUID>"}
 {"type":"delivery.delivered","delivery_id":"<delivery UUID>"}
 ```
 
 The pickup type may also be sent as `delivery.picked_up`.
+Report arrival at pickup before pickup, and arrival at dropoff before delivery.
 
-The gateway maps these messages to `ItemPickedUp` and `ItemDelivered` and posts
-them to `/delivery/{delivery_id}/milestones` over TLS. It uses the
+The gateway maps these messages to their corresponding delivery milestones and
+posts them to `/delivery/{delivery_id}/milestones` over TLS. It uses the
 authenticated WebSocket user's ID as `X-User-Id` and sends the
 `delivery_partner` role; the Delivery Service verifies that this user is the
-delivery's assigned partner. Successful reports return a
-`delivery.milestone.updated` message. Reports rejected by the Delivery
-Service return an `error` message.
+delivery's assigned partner and that milestones are reported in order.
+Successful reports return a `delivery.milestone.updated` message. Reports
+rejected by the Delivery Service return an `error` message.
 
 ## Console WebSocket simulator
 
@@ -94,6 +97,7 @@ connection remains active; press Ctrl-D to disconnect. Enter raw JSON messages,
 for example:
 
 ```json
+{"type":"delivery.arrived_at_pickup","delivery_id":"<delivery UUID>"}
 {"type":"delivery.pickedup","delivery_id":"<delivery UUID>"}
 ```
 

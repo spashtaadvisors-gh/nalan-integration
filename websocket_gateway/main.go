@@ -904,8 +904,12 @@ func (g *gateway) handleMobileMessage(ctx context.Context, socket *websocket.Con
 
 func deliveryMilestoneEventType(messageType string) (string, bool) {
 	switch messageType {
+	case "delivery.arrived_at_pickup":
+		return "PartnerArrivedAtPickup", true
 	case "delivery.pickedup", "delivery.picked_up":
 		return "ItemPickedUp", true
+	case "delivery.arrived_at_dropoff":
+		return "PartnerArrivedAtDropoff", true
 	case "delivery.delivered":
 		return "ItemDelivered", true
 	default:
