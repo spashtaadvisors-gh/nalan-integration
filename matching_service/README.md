@@ -13,10 +13,10 @@ outbox-service.
 
 Retry scheduling is stored in the compacted
 `delivery-matching-retry-state` Kafka topic, not PostgreSQL. If no eligible
-drivers are found within three miles, the service waits ten minutes and repeats
-the search from one mile. If offers are sent but none are accepted within ten
-minutes, it also rereads the original Kafka record and repeats the full
-one-to-three-mile search, excluding partners already offered the delivery.
+drivers are found within three miles, the service waits three minutes and
+repeats the search from one mile. If offers are sent but none are accepted
+within ten minutes, it also rereads the original Kafka record and repeats the
+full one-to-three-mile search, excluding partners already offered the delivery.
 Acceptance, assignment, cancellation, and failure events clear the pending
 retry state. The retry-state topic is replayed on startup so pending retries
 survive service restarts.
@@ -85,7 +85,7 @@ KAFKA_ENDPOINT=kafka:9092
 KAFKA_SSL_CA_FILE=/path/to/kafka-broker_pubk.crt
 LISTEN_ADDR=:8443
 PARTNER_LOCATION_MAX_AGE=60m
-OFFER_TTL=60s
+OFFER_TTL=5m
 ```
 
 At startup, the service loads its server certificate from
@@ -108,7 +108,7 @@ specified by `KAFKA_SSL_CA_FILE` (default
 Generate the local self-signed certificates before starting the stack:
 
 ```sh
-./scripts/generate-tls-certs.sh
+./scripts/generate-tls-certs.sh --out-dir /home/settiy
 ```
 
 This writes server certificates to `/home/settiy` with the names expected by

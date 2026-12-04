@@ -48,6 +48,7 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	t.Setenv("TLS_KEY_FILE", "/unexpected/key")
 	t.Setenv("REDIS_PARTNER_GEO_KEY", "")
 	t.Setenv("PARTNER_LOCATION_MAX_AGE", "")
+	t.Setenv("OFFER_TTL", "")
 
 	value, err := loadSettings()
 	if err != nil {
@@ -64,6 +65,9 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	}
 	if value.locationMaxAge != 60*time.Minute {
 		t.Errorf("location max age = %s, want 60m", value.locationMaxAge)
+	}
+	if value.offerTTL != 5*time.Minute {
+		t.Errorf("offer TTL = %s, want 5m", value.offerTTL)
 	}
 }
 
@@ -163,6 +167,25 @@ func TestMatchAtSearchRadiiReturnsFalseAfterThreeMiles(t *testing.T) {
 	}
 	if len(searched) != 3 {
 		t.Fatalf("searched radii = %v, want [1 2 3]", searched)
+	}
+}
+
+func TestMatchingRetryDelayIsThreeMinutesWithoutDrivers(t *testing.T) {
+	tests := []struct {
+		name  string
+		found bool
+		want  time.Duration
+	}{
+		{name: "no drivers found", found: false, want: 3 * time.Minute},
+		{name: "offers sent", found: true, want: 10 * time.Minute},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := retryDelayForMatch(test.found)
+			if got != test.want {
+				t.Errorf("retry delay = %s, want %s", got, test.want)
+			}
+		})
 	}
 }
 
