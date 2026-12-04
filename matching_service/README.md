@@ -108,7 +108,7 @@ specified by `KAFKA_SSL_CA_FILE` (default
 Generate the local self-signed certificates before starting the stack:
 
 ```sh
-./scripts/generate-tls-certs.sh
+./scripts/generate-tls-certs.sh --out-dir /home/settiy
 ```
 
 This writes server certificates to `/home/settiy` with the names expected by

@@ -1,8 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-output_dir="${OUTPUT_DIR:-/home/settiy}"
+output_dir=""
 install_system_trust="${INSTALL_SYSTEM_TRUST:-0}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out-dir)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Error: --out-dir requires a directory" >&2
+        exit 2
+      fi
+      output_dir="$2"
+      shift 2
+      ;;
+    --help)
+      echo "Usage: $0 --out-dir DIRECTORY"
+      exit 0
+      ;;
+    *)
+      echo "Error: unknown argument: $1" >&2
+      echo "Usage: $0 --out-dir DIRECTORY" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ -z "$output_dir" ]]; then
+  echo "Error: --out-dir is required" >&2
+  echo "Usage: $0 --out-dir DIRECTORY" >&2
+  exit 2
+fi
+
 service_names=(
   delivery-service
   matching-service
@@ -49,7 +77,7 @@ if [[ "$install_system_trust" == "1" ]]; then
   if command -v update-ca-certificates >/dev/null 2>&1; then
     if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
       if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
-        exec sudo -n env OUTPUT_DIR="$output_dir" INSTALL_SYSTEM_TRUST=1 bash "$0"
+        exec sudo -n env INSTALL_SYSTEM_TRUST=1 bash "$0" --out-dir "$output_dir"
       fi
       echo "Skipping system trust-store installation; sudo is unavailable or requires a password"
     else

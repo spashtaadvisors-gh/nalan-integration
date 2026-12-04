@@ -158,7 +158,7 @@ origin; the generated auth/profile/location API methods already use the gateway
 paths.
 
 Generate local certificates before launching the container with
-`scripts/generate-tls-certs.sh`. The launcher mounts the gateway certificate
+`scripts/generate-tls-certs.sh --out-dir /home/settiy`. The launcher mounts the gateway certificate
 and key from `/home/settiy/websocket-gateway.crt` and
 `/home/settiy/websocket-gateway.key` by default; override these host paths with
 `WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH` and

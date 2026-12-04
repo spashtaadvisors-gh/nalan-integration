@@ -86,7 +86,8 @@ docker build \
 ```
 
 The container listens on port `8443`. Generate the local self-signed
-certificates with `scripts/generate-tls-certs.sh` before using the launcher.
+certificates with `scripts/generate-tls-certs.sh --out-dir /home/settiy`
+before using the launcher.
 The database tables are managed externally; the service uses GORM entities
 but does not automatically create or alter the schema.
 

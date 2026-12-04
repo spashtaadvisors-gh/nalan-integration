@@ -81,8 +81,7 @@ same terminal for all subsequent commands.
 
    ```sh
    CERT_DIR="$PWD/certs"
-   OUTPUT_DIR="$CERT_DIR" 
-   ./scripts/generate-tls-certs.sh
+   ./scripts/generate-tls-certs.sh --out-dir "$CERT_DIR"
    ./scripts/create-kafka-broker-credentials.sh --outdir "$CERT_DIR"
    ```
 
