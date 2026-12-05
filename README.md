@@ -117,19 +117,19 @@ same terminal for all subsequent commands.
    ./scripts/build-containers.sh
    ```
 
-5. **Start Redis and configure Kafka.** Start Redis, then run the combined
-   Kafka setup script. It starts Kafka and Kafka UI, configures service
-   credentials and ACLs, and creates the required topics:
+5. **Configure Kafka.** Run the combined Kafka setup script. It starts Kafka
+   and Kafka UI, configures service credentials and ACLs, and creates the
+   required topics:
 
    ```sh
-   ./scripts/start-redis-container.sh
    python3 -m venv .venv
    .venv/bin/pip install -r scripts/requirements.txt
    ./scripts/setup-kafka.sh
    ```
 
-6. **Start the application services.** These launchers use the images built
-   above. Start all six services in dependency order:
+6. **Start Redis and the application services.** The manager starts Redis
+   before launching the application services, which use the images built
+   above:
 
    ```sh
    ./scripts/manage-services.sh start

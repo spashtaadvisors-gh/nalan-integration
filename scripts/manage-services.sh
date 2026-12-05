@@ -24,6 +24,7 @@ fi
 
 case "$1" in
   start)
+    "${script_dir}/start-redis-container.sh" || exit $?
     for service in "${services[@]}"; do
       printf 'Starting %s...\n' "$service"
       "${script_dir}/start-${service}.sh"
