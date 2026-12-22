@@ -28,8 +28,12 @@ main() {
     return 1
   fi
 
-  read -r -s -p "JKS keystore password: " keystore_password
-  printf '\n'
+  if [[ -n "${KAFKA_KEYSTORE_PASSWORD:-}" ]]; then
+    keystore_password=$KAFKA_KEYSTORE_PASSWORD
+  else
+    read -r -s -p "JKS keystore password: " keystore_password
+    printf '\n'
+  fi
   if [[ -z "$keystore_password" ]]; then
     printf 'Keystore password must not be empty.\n' >&2
     return 1

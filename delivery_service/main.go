@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ type settings struct {
 	listenAddress         string
 	serverCertificateFile string
 	serverKeyFile         string
+	clientCAFile          string
 }
 
 func loadSettings() (settings, error) {
@@ -36,6 +38,7 @@ func loadSettings() (settings, error) {
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
 		serverCertificateFile: "/run/secrets/tls-cert",
 		serverKeyFile:         "/run/secrets/tls-key",
+		clientCAFile:          "/run/secrets/client-ca",
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL": value.databaseURL,
@@ -54,38 +57,21 @@ func envOrDefault(name, fallback string) string {
 	return fallback
 }
 
-type user struct {
-	UserID uuid.UUID `gorm:"column:user_id;type:uuid;primaryKey"`
-}
-
-func (user) TableName() string { return "users" }
-
 type delivery struct {
-	DeliveryID          uuid.UUID  `gorm:"column:delivery_id;type:uuid;primaryKey"`
-	CustomerUserID      uuid.UUID  `gorm:"column:customer_user_id;type:uuid;not null"`
-	PartnerUserID       *uuid.UUID `gorm:"column:partner_user_id;type:uuid"`
-	Status              string     `gorm:"column:status;type:delivery_status;not null"`
-	PickupContactName   string     `gorm:"column:pickup_contact_name;not null"`
-	PickupContactPhone  string     `gorm:"column:pickup_contact_phone;not null"`
-	PickupLine1         string     `gorm:"column:pickup_line1;not null"`
-	PickupLine2         *string    `gorm:"column:pickup_line2"`
-	PickupCity          string     `gorm:"column:pickup_city;not null"`
-	PickupState         *string    `gorm:"column:pickup_state"`
-	PickupPostalCode    *string    `gorm:"column:pickup_postal_code"`
-	PickupCountry       string     `gorm:"column:pickup_country;not null"`
-	PickupLatitude      float64    `gorm:"column:pickup_latitude;type:numeric(10,7);not null"`
-	PickupLongitude     float64    `gorm:"column:pickup_longitude;type:numeric(10,7);not null"`
-	DropoffContactName  string     `gorm:"column:dropoff_contact_name;not null"`
-	DropoffContactPhone string     `gorm:"column:dropoff_contact_phone;not null"`
-	DropoffLine1        string     `gorm:"column:dropoff_line1;not null"`
-	DropoffLine2        *string    `gorm:"column:dropoff_line2"`
-	DropoffCity         string     `gorm:"column:dropoff_city;not null"`
-	DropoffState        *string    `gorm:"column:dropoff_state"`
-	DropoffPostalCode   *string    `gorm:"column:dropoff_postal_code"`
-	DropoffCountry      string     `gorm:"column:dropoff_country;not null"`
-	DropoffLatitude     float64    `gorm:"column:dropoff_latitude;type:numeric(10,7);not null"`
-	DropoffLongitude    float64    `gorm:"column:dropoff_longitude;type:numeric(10,7);not null"`
-	RequestedAt         time.Time  `gorm:"column:requested_at;not null"`
+	DeliveryID           uuid.UUID  `gorm:"column:delivery_id;type:uuid;primaryKey"`
+	FreshmartOrderID     int32      `gorm:"column:freshmart_order_id;not null"`
+	FreshmartOrderNumber string     `gorm:"column:freshmart_order_number;not null"`
+	DriverID             *uuid.UUID `gorm:"column:driver_id;type:uuid"`
+	FreshmartCustomerID  uuid.UUID  `gorm:"column:freshmart_customer_id;type:uuid"`
+	PickupWarehouseID    int32      `gorm:"column:pickup_warehouse_id;not null"`
+	Status               string     `gorm:"column:status;not null"`
+	DropoffLine1         string     `gorm:"column:dropoff_line1"`
+	DropoffLine2         *string    `gorm:"column:dropoff_line2"`
+	DropoffCity          string     `gorm:"column:dropoff_city"`
+	DropoffState         *string    `gorm:"column:dropoff_state"`
+	DropoffPostalCode    *string    `gorm:"column:dropoff_postal_code"`
+	DropoffCountry       string     `gorm:"column:dropoff_country"`
+	RequestedAt          time.Time  `gorm:"column:requested_at"`
 }
 
 func (delivery) TableName() string { return "deliveries" }
@@ -142,11 +128,27 @@ type locationDetails struct {
 }
 
 type createDeliveryRequest struct {
-	Pickup  locationDetails `json:"pickup"`
-	Dropoff locationDetails `json:"dropoff"`
+	CustomerID           string          `json:"customerId"`
+	FreshmartOrderID     int32           `json:"freshmartOrderId"`
+	FreshmartOrderNumber string          `json:"freshmartOrderNumber"`
+	PickupWarehouseID    int32           `json:"pickupWarehouseId"`
+	Pickup               locationDetails `json:"pickup"`
+	Dropoff              locationDetails `json:"dropoff"`
 }
 
 func (request createDeliveryRequest) validate() error {
+	if _, err := uuid.Parse(strings.TrimSpace(request.CustomerID)); err != nil {
+		return errors.New("customerId must be a valid UUID")
+	}
+	if request.FreshmartOrderID <= 0 {
+		return errors.New("freshmartOrderId must be a positive integer")
+	}
+	if strings.TrimSpace(request.FreshmartOrderNumber) == "" || len(request.FreshmartOrderNumber) > 100 {
+		return errors.New("freshmartOrderNumber is required and must be at most 100 characters")
+	}
+	if request.PickupWarehouseID <= 0 {
+		return errors.New("pickupWarehouseId must be a positive integer")
+	}
 	if err := request.Pickup.validate("pickup"); err != nil {
 		return err
 	}
@@ -175,7 +177,10 @@ func (details locationDetails) validate(label string) error {
 	if strings.TrimSpace(details.Address.City) == "" || len(details.Address.City) > 100 {
 		return fmt.Errorf("%s.address.city is required and must be at most 100 characters", label)
 	}
-	if details.Address.State != nil && len(*details.Address.State) > 100 {
+	if details.Address.State == nil || strings.TrimSpace(*details.Address.State) == "" {
+		return fmt.Errorf("%s.address.state is required for partner assignment", label)
+	}
+	if len(*details.Address.State) > 100 {
 		return fmt.Errorf("%s.address.state must be at most 100 characters", label)
 	}
 	if details.Address.PostalCode != nil && len(*details.Address.PostalCode) > 20 {
@@ -200,6 +205,7 @@ type deliveryEvent struct {
 	OccurredAt        time.Time          `json:"occurred_at"`
 	Version           int                `json:"version"`
 	CustomerID        uuid.UUID          `json:"customer_id"`
+	PickupWarehouseID int32              `json:"pickup_warehouse_id"`
 	DeliveryPartnerID *uuid.UUID         `json:"delivery_partner_id,omitempty"`
 	Status            string             `json:"status"`
 	Pickup            locationDetails    `json:"pickup"`
@@ -241,16 +247,6 @@ func (service api) health(context *gin.Context) {
 
 func (service api) createDelivery(context *gin.Context) {
 	request := context.Request
-	customerID, err := uuid.Parse(strings.TrimSpace(request.Header.Get("X-User-Id")))
-	if err != nil {
-		writeError(context, http.StatusUnauthorized, "X-User-Id must be a valid UUID")
-		return
-	}
-	if err := validateRoles(request.Header.Get("X-User-Roles")); err != nil {
-		writeError(context, http.StatusForbidden, err.Error())
-		return
-	}
-
 	var input createDeliveryRequest
 	request.Body = http.MaxBytesReader(context.Writer, request.Body, 1<<20)
 	decoder := json.NewDecoder(request.Body)
@@ -267,20 +263,22 @@ func (service api) createDelivery(context *gin.Context) {
 		writeError(context, http.StatusBadRequest, err.Error())
 		return
 	}
+	customerID, _ := uuid.Parse(strings.TrimSpace(input.CustomerID))
 
 	now := time.Now().UTC()
 	deliveryID := uuid.New()
 	eventID := uuid.New()
 	eventPayload, err := json.Marshal(deliveryEvent{
-		EventType:  "DeliveryRequested",
-		EventID:    eventID,
-		DeliveryID: deliveryID,
-		OccurredAt: now,
-		Version:    0,
-		CustomerID: customerID,
-		Status:     "REQUESTED",
-		Pickup:     input.Pickup,
-		Dropoff:    input.Dropoff,
+		EventType:         "DeliveryRequested",
+		EventID:           eventID,
+		DeliveryID:        deliveryID,
+		OccurredAt:        now,
+		Version:           0,
+		CustomerID:        customerID,
+		PickupWarehouseID: input.PickupWarehouseID,
+		Status:            "REQUESTED",
+		Pickup:            input.Pickup,
+		Dropoff:           input.Dropoff,
 		PickupLocation: map[string]float64{
 			"latitude":  *input.Pickup.Address.Latitude,
 			"longitude": *input.Pickup.Address.Longitude,
@@ -305,19 +303,11 @@ func (service api) createDelivery(context *gin.Context) {
 		Payload:       jsonb(eventPayload),
 	}
 	err = service.db.WithContext(request.Context()).Transaction(func(transaction *gorm.DB) error {
-		var existing user
-		if err := transaction.Select("user_id").First(&existing, "user_id = ?", customerID).Error; err != nil {
-			return err
-		}
 		if err := transaction.Create(&record).Error; err != nil {
 			return err
 		}
 		return transaction.Create(&event).Error
 	})
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		writeError(context, http.StatusUnauthorized, "requesting user does not exist")
-		return
-	}
 	if err != nil {
 		log.Printf("delivery persistence failed: %v", err)
 		writeError(context, http.StatusInternalServerError, "unable to create delivery")
@@ -444,11 +434,11 @@ func reportDeliveryMilestone(
 	err := database.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
 		var record delivery
 		if err := transaction.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("delivery_id", "customer_user_id", "partner_user_id", "status").
+			Select("delivery_id", "freshmart_customer_id", "driver_id", "status").
 			First(&record, "delivery_id = ?", deliveryID).Error; err != nil {
 			return err
 		}
-		if record.PartnerUserID == nil || *record.PartnerUserID != partnerID {
+		if record.DriverID == nil || *record.DriverID != partnerID {
 			return errMilestoneNotAllowed
 		}
 
@@ -476,7 +466,7 @@ func reportDeliveryMilestone(
 			"event_id":            eventID,
 			"eventType":           eventType,
 			"deliveryId":          deliveryID,
-			"customer_id":         record.CustomerUserID,
+			"customer_id":         record.FreshmartCustomerID,
 			"delivery_partner_id": partnerID,
 			"partnerUserId":       partnerID,
 			"timestamp":           now,
@@ -495,7 +485,7 @@ func reportDeliveryMilestone(
 				updates["delivered_at"] = now
 			}
 			update := transaction.Model(&delivery{}).
-				Where("delivery_id = ? AND partner_user_id = ? AND status = ?", deliveryID, partnerID, record.Status).
+				Where("delivery_id = ? AND driver_id = ? AND status = ?", deliveryID, partnerID, record.Status).
 				Updates(updates)
 			if update.Error != nil {
 				return fmt.Errorf("update delivery status: %w", update.Error)
@@ -536,11 +526,11 @@ func milestoneTransition(status, eventType string, seen map[string]bool) (string
 	case "PartnerArrivedAtPickup":
 		return status, status == "ASSIGNED" && !seen["PartnerArrivedAtPickup"]
 	case "ItemPickedUp":
-		return "PICKED_UP", status == "ASSIGNED" && seen["PartnerArrivedAtPickup"] && !seen["ItemPickedUp"]
+		return "PICKED_UP", status == "ASSIGNED" && !seen["ItemPickedUp"]
 	case "PartnerArrivedAtDropoff":
 		return status, status == "PICKED_UP" && seen["ItemPickedUp"] && !seen["PartnerArrivedAtDropoff"]
 	case "ItemDelivered":
-		return "DELIVERED", status == "PICKED_UP" && seen["PartnerArrivedAtDropoff"] && !seen["ItemDelivered"]
+		return "DELIVERED", status == "PICKED_UP" && seen["ItemPickedUp"] && !seen["ItemDelivered"]
 	case "DeliveryFailed":
 		return "FAILED", (status == "ASSIGNED" || status == "PICKED_UP") && !seen["DeliveryFailed"]
 	default:
@@ -552,34 +542,34 @@ func validateRoles(header string) error {
 	return validateRequiredRole(header, "customer")
 }
 
+func loadClientCAPool(caFile string) (*x509.CertPool, error) {
+	caPEM, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read delivery client CA certificate %q: %w", caFile, err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		return nil, fmt.Errorf("delivery client CA certificate file %q contains no valid PEM certificates", caFile)
+	}
+	return roots, nil
+}
+
 func toDelivery(deliveryID, customerID uuid.UUID, requestedAt time.Time, input createDeliveryRequest) delivery {
-	pickup := input.Pickup
 	dropoff := input.Dropoff
 	return delivery{
-		DeliveryID:          deliveryID,
-		CustomerUserID:      customerID,
-		Status:              "REQUESTED",
-		PickupContactName:   pickup.ContactName,
-		PickupContactPhone:  pickup.ContactPhone,
-		PickupLine1:         pickup.Address.Line1,
-		PickupLine2:         pickup.Address.Line2,
-		PickupCity:          pickup.Address.City,
-		PickupState:         pickup.Address.State,
-		PickupPostalCode:    pickup.Address.PostalCode,
-		PickupCountry:       pickup.Address.Country,
-		PickupLatitude:      *pickup.Address.Latitude,
-		PickupLongitude:     *pickup.Address.Longitude,
-		DropoffContactName:  dropoff.ContactName,
-		DropoffContactPhone: dropoff.ContactPhone,
-		DropoffLine1:        dropoff.Address.Line1,
-		DropoffLine2:        dropoff.Address.Line2,
-		DropoffCity:         dropoff.Address.City,
-		DropoffState:        dropoff.Address.State,
-		DropoffPostalCode:   dropoff.Address.PostalCode,
-		DropoffCountry:      dropoff.Address.Country,
-		DropoffLatitude:     *dropoff.Address.Latitude,
-		DropoffLongitude:    *dropoff.Address.Longitude,
-		RequestedAt:         requestedAt,
+		DeliveryID:           deliveryID,
+		FreshmartOrderID:     input.FreshmartOrderID,
+		FreshmartOrderNumber: strings.TrimSpace(input.FreshmartOrderNumber),
+		FreshmartCustomerID:  customerID,
+		PickupWarehouseID:    input.PickupWarehouseID,
+		Status:               "REQUESTED",
+		DropoffLine1:         dropoff.Address.Line1,
+		DropoffLine2:         dropoff.Address.Line2,
+		DropoffCity:          dropoff.Address.City,
+		DropoffState:         dropoff.Address.State,
+		DropoffPostalCode:    dropoff.Address.PostalCode,
+		DropoffCountry:       dropoff.Address.Country,
+		RequestedAt:          requestedAt,
 	}
 }
 
@@ -592,9 +582,15 @@ func newServerTLSConfig(value settings) (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load delivery service TLS certificate and key: %w", err)
 	}
+	clientCAs, err := loadClientCAPool(value.clientCAFile)
+	if err != nil {
+		return nil, err
+	}
 	return &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{serverCertificate},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    clientCAs,
 	}, nil
 }
 

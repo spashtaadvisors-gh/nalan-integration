@@ -15,9 +15,7 @@ main() {
     KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME \
     KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD \
     KAFKA_MATCHING_SERVICE_USERNAME \
-    KAFKA_MATCHING_SERVICE_PASSWORD \
-    KAFKA_NOTIFICATION_SERVICE_USERNAME \
-    KAFKA_NOTIFICATION_SERVICE_PASSWORD; do
+    KAFKA_MATCHING_SERVICE_PASSWORD; do
     if [[ -z "${!required_variable:-}" ]]; then
       printf 'Cannot configure Kafka ACLs: %s is required.\n' "$required_variable" >&2
       return 1
@@ -64,20 +62,11 @@ main() {
         --add-config "SCRAM-SHA-512=[password=${KAFKA_MATCHING_SERVICE_PASSWORD}]" \
         --entity-type users \
         --entity-name "$KAFKA_MATCHING_SERVICE_USERNAME" \
-      && kafka_configs --alter \
-        --add-config "SCRAM-SHA-512=[password=${KAFKA_NOTIFICATION_SERVICE_PASSWORD}]" \
-        --entity-type users \
-        --entity-name "$KAFKA_NOTIFICATION_SERVICE_USERNAME" \
       && kafka_acls --add \
         --allow-principal "User:${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME}" \
         --operation WRITE \
         --operation DESCRIBE \
         --topic delivery-events \
-      && kafka_acls --add \
-        --allow-principal "User:${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME}" \
-        --operation WRITE \
-        --operation DESCRIBE \
-        --topic partner.location.v1 \
       && kafka_acls --add \
         --allow-principal "User:${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME}" \
         --operation WRITE \
@@ -99,27 +88,7 @@ main() {
         --allow-principal "User:${KAFKA_MATCHING_SERVICE_USERNAME}" \
         --operation READ \
         --operation DESCRIBE \
-        --topic partner.location.v1 \
-      && kafka_acls --add \
-        --allow-principal "User:${KAFKA_MATCHING_SERVICE_USERNAME}" \
-        --operation READ \
-        --operation DESCRIBE \
-        --group delivery-matching \
-      && kafka_acls --add \
-        --allow-principal "User:${KAFKA_NOTIFICATION_SERVICE_USERNAME}" \
-        --operation READ \
-        --operation DESCRIBE \
-        --topic delivery-events \
-      && kafka_acls --add \
-        --allow-principal "User:${KAFKA_NOTIFICATION_SERVICE_USERNAME}" \
-        --operation READ \
-        --operation DESCRIBE \
-        --topic partner.location.v1 \
-      && kafka_acls --add \
-        --allow-principal "User:${KAFKA_NOTIFICATION_SERVICE_USERNAME}" \
-        --operation READ \
-        --operation DESCRIBE \
-        --group delivery-notifications
+        --group delivery-matching
   }
 
   local acl_attempt

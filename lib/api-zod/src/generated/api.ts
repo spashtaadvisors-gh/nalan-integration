@@ -13,141 +13,6 @@ export const HealthCheckResponse = zod.object({
 })
 
 
-export const mobileAuthStartBodyDeviceIdMin = 32;
-
-
-
-export const MobileAuthStartBody = zod.object({
-  "phone": zod.string(),
-  "deviceId": zod.string().min(mobileAuthStartBodyDeviceIdMin)
-})
-
-export const MobileAuthStartResponse = zod.object({
-  "next": zod.enum(['authenticated', 'otp']),
-  "token": zod.string().optional(),
-  "needsRegistration": zod.boolean().optional(),
-  "debugCode": zod.string().optional()
-})
-
-
-export const mobileAuthVerifyBodyDeviceIdMin = 32;
-
-export const mobileAuthVerifyBodyCodeRegExp = new RegExp('^\\d{6}$');
-
-
-export const MobileAuthVerifyBody = zod.object({
-  "phone": zod.string(),
-  "deviceId": zod.string().min(mobileAuthVerifyBodyDeviceIdMin),
-  "code": zod.string().regex(mobileAuthVerifyBodyCodeRegExp)
-})
-
-export const MobileAuthVerifyResponse = zod.object({
-  "token": zod.string(),
-  "needsRegistration": zod.boolean(),
-  "user": zod.object({
-  "id": zod.string(),
-  "phone": zod.string().nullish(),
-  "email": zod.string().nullish(),
-  "firstName": zod.string().nullish(),
-  "lastName": zod.string().nullish(),
-  "profileImageUrl": zod.string().nullish(),
-  "createdAt": zod.coerce.date().nullish(),
-  "updatedAt": zod.coerce.date().nullish()
-})
-})
-
-
-export const MobileAuthLogoutResponse = zod.object({
-  "success": zod.boolean()
-})
-
-
-export const GetMyProfileResponse = zod.object({
-  "id": zod.number(),
-  "userId": zod.string(),
-  "role": zod.enum(['customer', 'driver', 'admin']),
-  "currentLat": zod.number().nullish(),
-  "currentLng": zod.number().nullish(),
-  "isAvailable": zod.boolean(),
-  "displayName": zod.string().nullish(),
-  "phone": zod.string().nullish(),
-  "defaultAddress": zod.string().nullish(),
-  "defaultAddressLat": zod.number().nullish(),
-  "defaultAddressLng": zod.number().nullish(),
-  "serviceRadiusKm": zod.number().nullish(),
-  "maxWeightKg": zod.number().nullish(),
-  "allowRoleSwitching": zod.boolean()
-})
-
-
-export const UpdateMyProfileBody = zod.object({
-  "role": zod.enum(['customer', 'driver', 'admin']).optional(),
-  "currentLat": zod.number().nullish(),
-  "currentLng": zod.number().nullish(),
-  "isAvailable": zod.boolean().optional(),
-  "displayName": zod.string().nullish(),
-  "phone": zod.string().nullish(),
-  "defaultAddress": zod.string().nullish(),
-  "defaultAddressLat": zod.number().nullish(),
-  "defaultAddressLng": zod.number().nullish(),
-  "serviceRadiusKm": zod.number().nullish(),
-  "maxWeightKg": zod.number().nullish(),
-  "allowRoleSwitching": zod.boolean().optional()
-})
-
-export const UpdateMyProfileResponse = zod.object({
-  "id": zod.number(),
-  "userId": zod.string(),
-  "role": zod.enum(['customer', 'driver', 'admin']),
-  "currentLat": zod.number().nullish(),
-  "currentLng": zod.number().nullish(),
-  "isAvailable": zod.boolean(),
-  "displayName": zod.string().nullish(),
-  "phone": zod.string().nullish(),
-  "defaultAddress": zod.string().nullish(),
-  "defaultAddressLat": zod.number().nullish(),
-  "defaultAddressLng": zod.number().nullish(),
-  "serviceRadiusKm": zod.number().nullish(),
-  "maxWeightKg": zod.number().nullish(),
-  "allowRoleSwitching": zod.boolean()
-})
-
-
-export const SwitchMyRoleBody = zod.object({
-  "role": zod.enum(['customer', 'driver'])
-})
-
-export const SwitchMyRoleResponse = zod.object({
-  "id": zod.number(),
-  "userId": zod.string(),
-  "role": zod.enum(['customer', 'driver', 'admin']),
-  "currentLat": zod.number().nullish(),
-  "currentLng": zod.number().nullish(),
-  "isAvailable": zod.boolean(),
-  "displayName": zod.string().nullish(),
-  "phone": zod.string().nullish(),
-  "defaultAddress": zod.string().nullish(),
-  "defaultAddressLat": zod.number().nullish(),
-  "defaultAddressLng": zod.number().nullish(),
-  "serviceRadiusKm": zod.number().nullish(),
-  "maxWeightKg": zod.number().nullish(),
-  "allowRoleSwitching": zod.boolean()
-})
-
-
-export const updateMyPartnerLocationBodyLatitudeMin = -90;
-export const updateMyPartnerLocationBodyLatitudeMax = 90;
-
-export const updateMyPartnerLocationBodyLongitudeMin = -180;
-export const updateMyPartnerLocationBodyLongitudeMax = 180;
-
-
-
-export const UpdateMyPartnerLocationBody = zod.object({
-  "latitude": zod.number().min(updateMyPartnerLocationBodyLatitudeMin).max(updateMyPartnerLocationBodyLatitudeMax),
-  "longitude": zod.number().min(updateMyPartnerLocationBodyLongitudeMin).max(updateMyPartnerLocationBodyLongitudeMax)
-})
-
 export const ListDeliveriesQueryParams = zod.object({
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']).optional()
 })
@@ -168,9 +33,7 @@ export const ListDeliveriesResponseItem = zod.object({
   "customerId": zod.string(),
   "driverId": zod.string().nullish(),
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']),
-  "createdAt": zod.coerce.date().nullish(),
-  "driverCurrentLat": zod.number().nullish(),
-  "driverCurrentLng": zod.number().nullish()
+  "createdAt": zod.coerce.date().nullish()
 }))
 export const ListDeliveriesResponse = zod.array(ListDeliveriesResponseItem)
 
@@ -204,9 +67,7 @@ export const CreateDeliveryResponse = zod.object({
   "customerId": zod.string(),
   "driverId": zod.string().nullish(),
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']),
-  "createdAt": zod.coerce.date().nullish(),
-  "driverCurrentLat": zod.number().nullish(),
-  "driverCurrentLng": zod.number().nullish()
+  "createdAt": zod.coerce.date().nullish()
 }))
 
 
@@ -230,9 +91,7 @@ export const GetDeliveryResponse = zod.object({
   "customerId": zod.string(),
   "driverId": zod.string().nullish(),
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']),
-  "createdAt": zod.coerce.date().nullish(),
-  "driverCurrentLat": zod.number().nullish(),
-  "driverCurrentLng": zod.number().nullish()
+  "createdAt": zod.coerce.date().nullish()
 }))
 
 
@@ -261,9 +120,7 @@ export const UpdateDeliveryResponse = zod.object({
   "customerId": zod.string(),
   "driverId": zod.string().nullish(),
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']),
-  "createdAt": zod.coerce.date().nullish(),
-  "driverCurrentLat": zod.number().nullish(),
-  "driverCurrentLng": zod.number().nullish()
+  "createdAt": zod.coerce.date().nullish()
 }))
 
 
@@ -294,8 +151,7 @@ export const ClaimDeliveryResponse = zod.object({
   "customerId": zod.string(),
   "driverId": zod.string().nullish(),
   "status": zod.enum(['pending', 'assigned', 'picked_up', 'delivered']),
-  "createdAt": zod.coerce.date().nullish(),
-  "driverCurrentLat": zod.number().nullish(),
-  "driverCurrentLng": zod.number().nullish()
+  "createdAt": zod.coerce.date().nullish()
 }))
+
 

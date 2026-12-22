@@ -13,8 +13,6 @@ set -eu
 : "${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}"
 : "${KAFKA_MATCHING_SERVICE_USERNAME:?KAFKA_MATCHING_SERVICE_USERNAME is required}"
 : "${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}"
-: "${KAFKA_NOTIFICATION_SERVICE_USERNAME:?KAFKA_NOTIFICATION_SERVICE_USERNAME is required}"
-: "${KAFKA_NOTIFICATION_SERVICE_PASSWORD:?KAFKA_NOTIFICATION_SERVICE_PASSWORD is required}"
 
 config_file=/mnt/shared/config/server.properties
 log_directory=/tmp/kraft-combined-logs
@@ -45,15 +43,12 @@ if [ ! -f "${log_directory}/meta.properties" ]; then
   admin_scram="SCRAM-SHA-512=[name=${KAFKA_ADMIN_SASL_USERNAME},password=${KAFKA_ADMIN_SASL_PASSWORD}]"
   ui_scram="SCRAM-SHA-512=[name=${KAFKA_UI_SASL_USERNAME},password=${KAFKA_UI_SASL_PASSWORD}]"
   broker_scram="SCRAM-SHA-512=[name=${KAFKA_BROKER_SASL_USERNAME},password=${KAFKA_BROKER_SASL_PASSWORD}]"
-  notification_service_scram="SCRAM-SHA-512=[name=${KAFKA_NOTIFICATION_SERVICE_USERNAME},password=${KAFKA_NOTIFICATION_SERVICE_PASSWORD}]"
-  
   /opt/kafka/bin/kafka-storage.sh format \
     --standalone \
     --config "$config_file" \
     --cluster-id "$(/opt/kafka/bin/kafka-storage.sh random-uuid)" \
     --add-scram "$outbox_events_service_scram" \
     --add-scram "$matching_service_scram" \
-    --add-scram "$notification_service_scram" \
     --add-scram "$ui_scram" \
     --add-scram "$admin_scram" \
     --add-scram "$broker_scram"

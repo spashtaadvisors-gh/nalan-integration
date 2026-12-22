@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RouteRunner Driver Admin</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #172033; background: #f4f6fa; }
+    body { margin: 0; }
+    main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+    .card { background: white; border-radius: 10px; padding: 20px; margin-bottom: 16px; box-shadow: 0 2px 12px #17203312; }
+    input, button { font: inherit; }
+    input { width: 100%; box-sizing: border-box; padding: 10px; margin: 8px 0; border: 1px solid #ccd3df; border-radius: 6px; }
+    button { padding: 9px 14px; border: 0; border-radius: 6px; background: #2457d6; color: white; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .delivery { border-left: 5px solid #2457d6; }
+    .meta { color: #5c6678; font-size: 14px; }
+    .error { color: #a10f2c; }
+    .actions { display: flex; gap: 8px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>RouteRunner Driver Admin</h1>
+    <section id="login" class="card">
+      <h2>Sign in</h2>
+      <label>Email <input id="email" type="email" autocomplete="email"></label>
+      <label>Six-digit code <input id="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}"></label>
+      <button id="sign-in">Sign in</button>
+      <p id="auth-error" class="error"></p>
+    </section>
+    <section id="deliveries-section" class="card" hidden>
+      <h2>Your deliveries</h2>
+      <button id="refresh">Refresh</button>
+      <div id="deliveries"></div>
+    </section>
+  </main>
+  <script>
+    const tokenKey = 'routerunner_admin_token';
+    const emailInput = document.querySelector('#email');
+    const codeInput = document.querySelector('#code');
+    const authError = document.querySelector('#auth-error');
+    const login = document.querySelector('#login');
+    const section = document.querySelector('#deliveries-section');
+    const deliveries = document.querySelector('#deliveries');
+    const params = new URLSearchParams(location.search);
+    emailInput.value = params.get('email') || '';
+
+    async function api(path, options = {}) {
+      const headers = Object.assign({'Content-Type': 'application/json'}, options.headers || {});
+      const token = localStorage.getItem(tokenKey);
+      if (token) headers.Authorization = 'Bearer ' + token;
+      const response = await fetch(path, Object.assign({}, options, {headers}));
+      if (!response.ok) {
+        let body = {};
+        try { body = await response.json(); } catch (_) {}
+        throw new Error(body.error || ('Request failed: ' + response.status));
+      }
+      return response.status === 204 ? null : response.json();
+    }
+
+    document.querySelector('#sign-in').addEventListener('click', async () => {
+      authError.textContent = '';
+      try {
+        const result = await api('/api/admin/auth/verify', {
+          method: 'POST',
+          body: JSON.stringify({email: emailInput.value, code: codeInput.value})
+        });
+        localStorage.setItem(tokenKey, result.token);
+        login.hidden = true;
+        section.hidden = false;
+        await loadDeliveries();
+      } catch (error) {
+        authError.textContent = error.message;
+      }
+    });
+
+    async function action(id, actionName) {
+      await api('/api/admin/deliveries/' + encodeURIComponent(id) + '/' + actionName, {method: 'POST', body: '{}'});
+      await loadDeliveries();
+    }
+
+    async function loadDeliveries() {
+      deliveries.textContent = 'Loading...';
+      try {
+        const items = await api('/api/admin/deliveries');
+        deliveries.textContent = '';
+        if (!items.length) {
+          deliveries.textContent = 'No active assigned deliveries.';
+          return;
+        }
+        for (const item of items) {
+          const card = document.createElement('article');
+          card.className = 'card delivery';
+          card.innerHTML = '<strong>' + item.status.replaceAll('_', ' ') + '</strong>' +
+            '<p>' + escapeHtml(item.pickupAddress) + ' -> ' + escapeHtml(item.dropoffAddress) + '</p>' +
+            '<p class="meta">Delivery ID: ' + escapeHtml(item.deliveryId) + '</p>';
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+          if (item.status === 'ASSIGNED') {
+            const picked = document.createElement('button');
+            picked.textContent = 'Mark picked up';
+            picked.addEventListener('click', () => action(item.deliveryId, 'picked-up'));
+            actions.appendChild(picked);
+          } else if (item.status === 'PICKED_UP') {
+            const delivered = document.createElement('button');
+            delivered.textContent = 'Mark delivered';
+            delivered.addEventListener('click', () => action(item.deliveryId, 'delivered'));
+            actions.appendChild(delivered);
+          }
+          card.appendChild(actions);
+          deliveries.appendChild(card);
+        }
+      } catch (error) {
+        if (error.message.includes('session')) {
+          localStorage.removeItem(tokenKey);
+          login.hidden = false;
+          section.hidden = true;
+        }
+        deliveries.textContent = error.message;
+      }
+    }
+
+    function escapeHtml(value) {
+      const span = document.createElement('span');
+      span.textContent = value || '';
+      return span.innerHTML;
+    }
+
+    document.querySelector('#refresh').addEventListener('click', loadDeliveries);
+    if (localStorage.getItem(tokenKey)) {
+      login.hidden = true;
+      section.hidden = false;
+      loadDeliveries();
+    }
+  </script>
+</body>
+</html>
