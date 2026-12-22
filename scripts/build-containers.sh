@@ -7,19 +7,10 @@ project_dir="$(cd -- "${script_dir}/.." && pwd)"
 docker rm --force \
   kafka-broker \
   kafka-ui \
-  redis \
   delivery-service \
   outbox-service \
   matching-service \
-  location-service \
-  notification-service \
-  websocket-gateway \
-  mobile-auth-service >/dev/null 2>&1 || true
-
-docker build \
-  --tag redis:latest \
-  --file "${project_dir}/Docker/redis.Dockerfile" \
-  "$project_dir"
+  admin-auth-service >/dev/null 2>&1 || true
 
 docker build \
   --tag kafka-broker:latest \
@@ -47,21 +38,7 @@ docker build \
   "${project_dir}/matching_service"
 
 docker build \
-  --tag location-service:latest \
-  --file "${project_dir}/Docker/location-service.Dockerfile" \
-  "${project_dir}/location_service"
+  --tag admin-auth-service:latest \
+  --file "${project_dir}/Docker/admin-auth-service.Dockerfile" \
+  "${project_dir}/admin_auth_service"
 
-docker build \
-  --tag notification-service:latest \
-  --file "${project_dir}/Docker/notification-service.Dockerfile" \
-  "${project_dir}/notification_service"
-
-docker build \
-  --tag websocket-gateway:latest \
-  --file "${project_dir}/Docker/websocket-gateway.Dockerfile" \
-  "${project_dir}/websocket_gateway"
-
-docker build \
-  --tag mobile-auth-service:latest \
-  --file "${project_dir}/Docker/mobile-auth-service.Dockerfile" \
-  "${project_dir}/mobile_auth_service"

@@ -2,8 +2,8 @@
 main() {
   set -euo pipefail
 
-  keystore_path=/home/settiy/routerunner/certs/broker.keystore.jks
-  certificate_path=/home/settiy/routerunner/certs/kafka-broker_pubk.crt
+  keystore_path="$CERT_DIR/broker.keystore.jks"
+  certificate_path="$CERT_DIR/kafka-broker_pubk.crt"
   container_name=kafka-broker
   image=kafka-broker:latest
   ui_container_name=kafka-ui
@@ -21,15 +21,25 @@ main() {
   : "${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}"
   : "${KAFKA_MATCHING_SERVICE_USERNAME:?KAFKA_MATCHING_SERVICE_USERNAME is required}"
   : "${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}"
-  : "${KAFKA_NOTIFICATION_SERVICE_USERNAME:?KAFKA_NOTIFICATION_SERVICE_USERNAME is required}"
-  : "${KAFKA_NOTIFICATION_SERVICE_PASSWORD:?KAFKA_NOTIFICATION_SERVICE_PASSWORD is required}"
-
   if [[ ! -f "$keystore_path" ]]; then
     printf 'Keystore not found: %s\n' "$keystore_path" >&2
     return 1
   fi
   if [[ ! -f "$certificate_path" ]]; then
     printf 'Certificate not found: %s\n' "$certificate_path" >&2
+    return 1
+  fi
+  if ! command -v keytool >/dev/null 2>&1; then
+    printf 'keytool is required to validate the Kafka keystore.\n' >&2
+    return 1
+  fi
+  if ! KAFKA_KEYSTORE_PASSWORD="$KAFKA_KEYSTORE_PASSWORD" keytool -list \
+    -keystore "$keystore_path" \
+    -storetype JKS \
+    -storepass:env KAFKA_KEYSTORE_PASSWORD >/dev/null 2>&1; then
+    printf 'KAFKA_KEYSTORE_PASSWORD does not match the Kafka keystore at %s.\n' \
+      "$keystore_path" >&2
+    printf 'Use the same password when creating the broker credentials and starting Kafka.\n' >&2
     return 1
   fi
 
@@ -67,8 +77,6 @@ main() {
     --env "KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD=${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD}" \
     --env "KAFKA_MATCHING_SERVICE_USERNAME=${KAFKA_MATCHING_SERVICE_USERNAME}" \
     --env "KAFKA_MATCHING_SERVICE_PASSWORD=${KAFKA_MATCHING_SERVICE_PASSWORD}" \
-    --env "KAFKA_NOTIFICATION_SERVICE_USERNAME=${KAFKA_NOTIFICATION_SERVICE_USERNAME}" \
-    --env "KAFKA_NOTIFICATION_SERVICE_PASSWORD=${KAFKA_NOTIFICATION_SERVICE_PASSWORD}" \
     "$image"
   
   docker run --detach \

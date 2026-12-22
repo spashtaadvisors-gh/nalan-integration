@@ -26,6 +26,10 @@ import (
 )
 
 const validRequestBody = `{
+  "customerId": "11111111-1111-4111-8111-111111111111",
+  "freshmartOrderId": 12345,
+  "freshmartOrderNumber": "FM-12345",
+  "pickupWarehouseId": 17,
   "pickup": {
     "contactName": "John Doe",
     "contactPhone": "+1-555-111-2222",
@@ -71,6 +75,9 @@ func TestLoadSettingsUsesMountedTLSSecrets(t *testing.T) {
 	if value.serverKeyFile != "/run/secrets/tls-key" {
 		t.Errorf("server key file = %q, want /run/secrets/tls-key", value.serverKeyFile)
 	}
+	if value.clientCAFile != "/run/secrets/client-ca" {
+		t.Errorf("client CA file = %q, want /run/secrets/client-ca", value.clientCAFile)
+	}
 }
 
 func TestValidateRoles(t *testing.T) {
@@ -105,10 +112,10 @@ func TestMilestoneTransitionRequiresOrderedProgress(t *testing.T) {
 		allowed   bool
 	}{
 		{"arrive at pickup", "ASSIGNED", "PartnerArrivedAtPickup", nil, "ASSIGNED", true},
-		{"pickup before arrival", "ASSIGNED", "ItemPickedUp", nil, "PICKED_UP", false},
+		{"pickup directly from assigned", "ASSIGNED", "ItemPickedUp", nil, "PICKED_UP", true},
 		{"pickup after arrival", "ASSIGNED", "ItemPickedUp", map[string]bool{"PartnerArrivedAtPickup": true}, "PICKED_UP", true},
 		{"arrive at dropoff", "PICKED_UP", "PartnerArrivedAtDropoff", map[string]bool{"ItemPickedUp": true}, "PICKED_UP", true},
-		{"deliver before dropoff", "PICKED_UP", "ItemDelivered", map[string]bool{"ItemPickedUp": true}, "DELIVERED", false},
+		{"deliver directly after pickup", "PICKED_UP", "ItemDelivered", map[string]bool{"ItemPickedUp": true}, "DELIVERED", true},
 		{"deliver after dropoff", "PICKED_UP", "ItemDelivered", map[string]bool{"ItemPickedUp": true, "PartnerArrivedAtDropoff": true}, "DELIVERED", true},
 		{"cannot fail after delivery", "DELIVERED", "DeliveryFailed", nil, "FAILED", false},
 	}
@@ -134,7 +141,10 @@ func TestCreateDeliveryRequiresCoordinates(t *testing.T) {
 }
 
 func TestDeliveryRequestedPayloadIncludesEventType(t *testing.T) {
-	payload, err := json.Marshal(deliveryEvent{EventType: "DeliveryRequested"})
+	payload, err := json.Marshal(deliveryEvent{
+		EventType:         "DeliveryRequested",
+		PickupWarehouseID: 17,
+	})
 	if err != nil {
 		t.Fatalf("marshal delivery event: %v", err)
 	}
@@ -145,9 +155,12 @@ func TestDeliveryRequestedPayloadIncludesEventType(t *testing.T) {
 	if result["eventType"] != "DeliveryRequested" {
 		t.Fatalf("eventType = %v, want DeliveryRequested", result["eventType"])
 	}
+	if result["pickup_warehouse_id"] != float64(17) {
+		t.Fatalf("pickup_warehouse_id = %v, want 17", result["pickup_warehouse_id"])
+	}
 }
 
-func TestServerTLSDoesNotRequireClientCertificate(t *testing.T) {
+func TestServerTLSRequiresClientCertificateFromConfiguredCA(t *testing.T) {
 	now := time.Now()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -181,18 +194,24 @@ func TestServerTLSDoesNotRequireClientCertificate(t *testing.T) {
 	directory := t.TempDir()
 	certificatePath := filepath.Join(directory, "delivery.crt")
 	keyPath := filepath.Join(directory, "delivery.key")
+	caPath := filepath.Join(directory, "client-ca.crt")
 	writeTestCertificate(t, certificatePath, serverCertificate)
 	writeTestKey(t, keyPath, serverKey)
+	writeTestCertificate(t, caPath, caCertificate)
 
 	config, err := newServerTLSConfig(settings{
 		serverCertificateFile: certificatePath,
 		serverKeyFile:         keyPath,
+		clientCAFile:          caPath,
 	})
 	if err != nil {
 		t.Fatalf("create server TLS config: %v", err)
 	}
-	if config.ClientAuth != tls.NoClientCert {
-		t.Fatalf("client auth = %v, want NoClientCert", config.ClientAuth)
+	if config.ClientAuth != tls.RequireAndVerifyClientCert {
+		t.Fatalf("client auth = %v, want RequireAndVerifyClientCert", config.ClientAuth)
+	}
+	if config.ClientCAs == nil || len(config.ClientCAs.Subjects()) != 1 {
+		t.Fatalf("client CA pool = %v, want one configured CA", config.ClientCAs)
 	}
 }
 
@@ -232,17 +251,81 @@ func writeTestKey(t *testing.T, path string, key *ecdsa.PrivateKey) {
 	}
 }
 
-func TestCreateDeliveryRejectsNonCustomerBeforeDatabase(t *testing.T) {
-	service := api{}
+func TestCreateDeliveryRequiresCustomerReferenceInBody(t *testing.T) {
+	body := strings.Replace(validRequestBody, `"customerId": "11111111-1111-4111-8111-111111111111",`, "", 1)
+	var input createDeliveryRequest
+	if err := json.Unmarshal([]byte(body), &input); err != nil {
+		t.Fatalf("decode test request: %v", err)
+	}
+	if err := input.validate(); err == nil {
+		t.Fatal("expected missing customerId to be rejected")
+	}
+}
+
+func TestCreateDeliveryRequiresOrderAndWarehouseReferences(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "missing order ID",
+			body: strings.Replace(validRequestBody, `"freshmartOrderId": 12345,`, "", 1),
+		},
+		{
+			name: "missing order number",
+			body: strings.Replace(validRequestBody, `"freshmartOrderNumber": "FM-12345",`, "", 1),
+		},
+		{
+			name: "missing pickup warehouse ID",
+			body: strings.Replace(validRequestBody, `"pickupWarehouseId": 17,`, "", 1),
+		},
+		{
+			name: "zero pickup warehouse ID",
+			body: strings.Replace(validRequestBody, `"pickupWarehouseId": 17,`, `"pickupWarehouseId": 0,`, 1),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var input createDeliveryRequest
+			if err := json.Unmarshal([]byte(test.body), &input); err != nil {
+				t.Fatalf("decode test request: %v", err)
+			}
+			if err := input.validate(); err == nil {
+				t.Fatal("expected missing Freshmart order reference to be rejected")
+			}
+		})
+	}
+}
+
+func TestCreateDeliveryTreatsCustomerIDAsExternalReference(t *testing.T) {
+	database, mock := newMockDatabase(t)
+	service := api{db: database}
+	sqlDatabase, err := database.DB()
+	if err != nil {
+		t.Fatalf("get mocked database connection: %v", err)
+	}
+	defer func() {
+		if err := sqlDatabase.Close(); err != nil {
+			t.Errorf("close mocked database: %v", err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Errorf("database expectations: %v", err)
+		}
+	}()
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO "deliveries".*freshmart_order_id.*freshmart_customer_id.*pickup_warehouse_id`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`INSERT INTO "outbox_events"`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+	mock.ExpectClose()
 	request := httptest.NewRequest(http.MethodPost, "/delivery", strings.NewReader(validRequestBody))
-	request.Header.Set("X-User-Id", uuid.NewString())
-	request.Header.Set("X-User-Roles", "delivery_partner")
 	response := httptest.NewRecorder()
 
 	newRouter(service).ServeHTTP(response, request)
 
-	if response.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want %d", response.Code, http.StatusForbidden)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusCreated, response.Body.String())
 	}
 }
 
@@ -295,13 +378,8 @@ func TestCreateDeliveryWritesDeliveryAndOutboxInOneTransaction(t *testing.T) {
 		}
 	}()
 
-	customerID := uuid.New()
-
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT .* FROM "users"`).
-		WithArgs(customerID, 1).
-		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(customerID))
-	mock.ExpectExec(`INSERT INTO "deliveries"`).
+	mock.ExpectExec(`INSERT INTO "deliveries".*freshmart_order_id.*freshmart_customer_id.*pickup_warehouse_id`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO "outbox_events"`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -309,8 +387,6 @@ func TestCreateDeliveryWritesDeliveryAndOutboxInOneTransaction(t *testing.T) {
 	mock.ExpectClose()
 
 	request := httptest.NewRequest(http.MethodPost, "/delivery", strings.NewReader(validRequestBody))
-	request.Header.Set("X-User-Id", customerID.String())
-	request.Header.Set("X-User-Roles", "customer")
 	response := httptest.NewRecorder()
 
 	newRouter(service).ServeHTTP(response, request)
@@ -352,13 +428,13 @@ func TestPartnerMilestoneUpdatesDeliveryAndWritesOutboxAtomically(t *testing.T) 
 	mock.ExpectQuery(`SELECT .* FROM "deliveries".*FOR UPDATE`).
 		WithArgs(deliveryID, 1).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"delivery_id", "customer_user_id", "partner_user_id", "status",
+			"delivery_id", "freshmart_customer_id", "driver_id", "status",
 		}).AddRow(deliveryID, customerID, partnerID, "PICKED_UP"))
 	mock.ExpectQuery(`SELECT "event_type" FROM "delivery_event_audit"`).
 		WithArgs(deliveryID).
 		WillReturnRows(sqlmock.NewRows([]string{"event_type"}).
 			AddRow("ItemPickedUp").AddRow("PartnerArrivedAtDropoff"))
-	mock.ExpectExec(`UPDATE "deliveries"`).
+	mock.ExpectExec(`UPDATE "deliveries".*driver_id`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO "outbox_events"`).
 		WillReturnResult(sqlmock.NewResult(0, 1))

@@ -9,155 +9,6 @@ export interface HealthStatus {
   status: string;
 }
 
-export interface MobileAuthStartInput {
-  phone: string;
-  /** @minLength 32 */
-  deviceId: string;
-}
-
-export interface MobileAuthVerifyInput {
-  phone: string;
-  /** @minLength 32 */
-  deviceId: string;
-  /** @pattern ^\d{6}$ */
-  code: string;
-}
-
-export type MobileAuthStartResultNext = typeof MobileAuthStartResultNext[keyof typeof MobileAuthStartResultNext];
-
-
-export const MobileAuthStartResultNext = {
-  authenticated: 'authenticated',
-  otp: 'otp',
-} as const;
-export interface MobileAuthStartResult {
-  next: MobileAuthStartResultNext;
-  token?: string;
-  needsRegistration?: boolean;
-  debugCode?: string;
-}
-
-export interface User {
-  id: string;
-  /** @nullable */
-  phone?: string | null;
-  /** @nullable */
-  email?: string | null;
-  /** @nullable */
-  firstName?: string | null;
-  /** @nullable */
-  lastName?: string | null;
-  /** @nullable */
-  profileImageUrl?: string | null;
-  /** @nullable */
-  createdAt?: string | null;
-  /** @nullable */
-  updatedAt?: string | null;
-}
-
-export interface MobileAuthVerifyResult {
-  token: string;
-  needsRegistration: boolean;
-  user: User;
-}
-
-export interface SuccessResponse {
-  success: boolean;
-}
-
-export type ProfileRole = typeof ProfileRole[keyof typeof ProfileRole];
-
-
-export const ProfileRole = {
-  customer: 'customer',
-  driver: 'driver',
-  admin: 'admin',
-} as const;
-
-export interface Profile {
-  id: number;
-  userId: string;
-  role: ProfileRole;
-  /** @nullable */
-  currentLat?: number | null;
-  /** @nullable */
-  currentLng?: number | null;
-  isAvailable: boolean;
-  /** @nullable */
-  displayName?: string | null;
-  /** @nullable */
-  phone?: string | null;
-  /** @nullable */
-  defaultAddress?: string | null;
-  /** @nullable */
-  defaultAddressLat?: number | null;
-  /** @nullable */
-  defaultAddressLng?: number | null;
-  /** @nullable */
-  serviceRadiusKm?: number | null;
-  /** @nullable */
-  maxWeightKg?: number | null;
-  allowRoleSwitching: boolean;
-}
-
-export type ProfileInputRole = typeof ProfileInputRole[keyof typeof ProfileInputRole];
-
-
-export const ProfileInputRole = {
-  customer: 'customer',
-  driver: 'driver',
-  admin: 'admin',
-} as const;
-
-export interface ProfileInput {
-  role?: ProfileInputRole;
-  /** @nullable */
-  currentLat?: number | null;
-  /** @nullable */
-  currentLng?: number | null;
-  isAvailable?: boolean;
-  /** @nullable */
-  displayName?: string | null;
-  /** @nullable */
-  phone?: string | null;
-  /** @nullable */
-  defaultAddress?: string | null;
-  /** @nullable */
-  defaultAddressLat?: number | null;
-  /** @nullable */
-  defaultAddressLng?: number | null;
-  /** @nullable */
-  serviceRadiusKm?: number | null;
-  /** @nullable */
-  maxWeightKg?: number | null;
-  allowRoleSwitching?: boolean;
-}
-
-export type RoleSwitchInputRole = typeof RoleSwitchInputRole[keyof typeof RoleSwitchInputRole];
-
-
-export const RoleSwitchInputRole = {
-  customer: 'customer',
-  driver: 'driver',
-} as const;
-
-export interface RoleSwitchInput {
-  role: RoleSwitchInputRole;
-}
-
-export interface PartnerLocationInput {
-  /**
-     * @minimum -90
-     * @maximum 90
-     */
-  latitude: number;
-  /**
-     * @minimum -180
-     * @maximum 180
-     */
-  longitude: number;
-}
-
 export interface DeliveryInput {
   pickupAddress: string;
   pickupLat: number;
@@ -207,10 +58,6 @@ export type Delivery = DeliveryInput & ({
   status: DeliveryStatus;
   /** @nullable */
   createdAt?: string | null;
-  /** @nullable */
-  driverCurrentLat?: number | null;
-  /** @nullable */
-  driverCurrentLng?: number | null;
 });
 
 /**
@@ -236,3 +83,4 @@ export const ListDeliveriesStatus = {
   picked_up: 'picked_up',
   delivered: 'delivered',
 } as const;
+

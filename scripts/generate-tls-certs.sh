@@ -34,11 +34,8 @@ fi
 service_names=(
   delivery-service
   matching-service
-  location-service
-  notification-service
   outbox-service
-  mobile-auth-service
-  websocket-gateway
+  admin-auth-service
 )
 
 mkdir -p "$output_dir"
@@ -70,6 +67,54 @@ make_self_signed_cert() {
 for service_name in "${service_names[@]}"; do
   make_self_signed_cert "$service_name" "$service_name"
 done
+
+client_ca_certificate="$output_dir/delivery-client-ca.crt"
+client_ca_key="$output_dir/delivery-client-ca.key"
+if [[ ! -f "$client_ca_certificate" || ! -f "$client_ca_key" ]]; then
+  openssl req -x509 -nodes -newkey rsa:2048 \
+    -keyout "$client_ca_key" \
+    -out "$client_ca_certificate" \
+    -days 365 \
+    -subj "/CN=delivery-client-ca" \
+    -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" >/dev/null 2>&1
+  chmod 600 "$client_ca_key"
+  chmod 644 "$client_ca_certificate"
+  echo "Generated ${client_ca_certificate}"
+fi
+
+make_client_cert() {
+  local name="$1"
+  local key_path="$output_dir/${name}.key"
+  local cert_path="$output_dir/${name}.crt"
+  local request_path="$output_dir/${name}.csr"
+
+  if [[ -f "$cert_path" && -f "$key_path" ]]; then
+    echo "Using existing client certificate for ${name}"
+    return
+  fi
+
+  openssl req -new -nodes -newkey rsa:2048 \
+    -keyout "$key_path" \
+    -out "$request_path" \
+    -subj "/CN=${name}" \
+    -addext "extendedKeyUsage=clientAuth" \
+    -addext "keyUsage=critical,digitalSignature,keyEncipherment" >/dev/null 2>&1
+  openssl x509 -req -in "$request_path" \
+    -CA "$client_ca_certificate" \
+    -CAkey "$client_ca_key" \
+    -CAcreateserial \
+    -copy_extensions copy \
+    -out "$cert_path" \
+    -days 365 >/dev/null 2>&1
+  rm -f -- "$request_path" "$output_dir/delivery-client-ca.srl"
+  chmod 600 "$key_path"
+  chmod 644 "$cert_path"
+  echo "Generated ${cert_path}"
+}
+
+make_client_cert "web-backend-client"
+make_client_cert "admin-auth-client"
 
 echo "Created TLS certificates in ${output_dir}"
 

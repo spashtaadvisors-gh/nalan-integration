@@ -100,8 +100,7 @@ type kafkaPublisher struct {
 
 func topicForEventType(eventType string) string {
 	switch eventType {
-	case "DeliveryRequested", "OfferSentToPartner", "OfferAcceptedByPartner",
-		"OfferRejectedByPartner", "OfferExpired", "DeliveryAssigned",
+	case "DeliveryRequested", "DeliveryAssigned",
 		"PartnerArrivedAtPickup", "ItemPickedUp", "PartnerArrivedAtDropoff",
 		"ItemDelivered", "DeliveryCancelled", "DeliveryFailed":
 		return "delivery-events"

@@ -2,49 +2,44 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"sort"
-	"strconv"
+	"net/smtp"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 	"github.com/segmentio/kafka-go"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const (
-	deliveryEventsTopic        = "delivery-events"
-	matchingRetryStateTopic    = "delivery-matching-retry-state"
-	initialSearchRadiusMiles   = 1.0
-	secondSearchRadiusMiles    = 2.0
-	thirdSearchRadiusMiles     = 3.0
-	offersPerDelivery          = 5
-	matchingRetryDelay         = 10 * time.Minute
-	matchingNoDriverRetryDelay = 3 * time.Minute
-	matchingRetryFailureDelay  = 30 * time.Second
-	retryStateReadTimeout      = time.Second
+	deliveryEventsTopic         = "delivery-events"
+	matchingRetryStateTopic     = "delivery-matching-retry-state"
+	matchingNoPartnerRetryDelay = 3 * time.Minute
+	matchingRetryFailureDelay   = 30 * time.Second
+	retryStateReadTimeout       = time.Second
 )
-
-var matchingSearchRadiiMiles = [...]float64{
-	initialSearchRadiusMiles,
-	secondSearchRadiusMiles,
-	thirdSearchRadiusMiles,
-}
 
 type matchingService struct {
 	db               *gorm.DB
-	redis            redis.UniversalClient
 	retryStateWriter kafkaMessageWriter
 	config           settings
 	retryStateMu     *sync.Mutex
+	notifier         assignmentNotifier
+}
+
+type assignmentNotifier interface {
+	NotifyAssigned(context.Context, uuid.UUID) error
 }
 
 type kafkaMessageWriter interface {
@@ -52,16 +47,13 @@ type kafkaMessageWriter interface {
 }
 
 type deliveryRequestedEvent struct {
-	EventType        string             `json:"eventType"`
-	EventTypeSnake   string             `json:"event_type"`
-	DeliveryID       string             `json:"deliveryId"`
-	DeliveryIDSnake  string             `json:"delivery_id"`
-	PickupLocation   map[string]float64 `json:"pickup_location"`
-	PickupLocationV2 map[string]float64 `json:"pickupLocation"`
-	Pickup           struct {
+	EventType       string `json:"eventType"`
+	EventTypeSnake  string `json:"event_type"`
+	DeliveryID      string `json:"deliveryId"`
+	DeliveryIDSnake string `json:"delivery_id"`
+	Pickup          struct {
 		Address struct {
-			Latitude  *float64 `json:"latitude"`
-			Longitude *float64 `json:"longitude"`
+			State *string `json:"state"`
 		} `json:"address"`
 	} `json:"pickup"`
 }
@@ -80,57 +72,28 @@ func (event deliveryRequestedEvent) deliveryID() string {
 	return event.DeliveryIDSnake
 }
 
-func (event deliveryRequestedEvent) pickupCoordinates() (float64, float64, error) {
-	coordinates := event.PickupLocation
-	if coordinates == nil {
-		coordinates = event.PickupLocationV2
+func (event deliveryRequestedEvent) pickupState() string {
+	if event.Pickup.Address.State == nil {
+		return ""
 	}
-	latitude, hasLatitude := coordinates["latitude"]
-	longitude, hasLongitude := coordinates["longitude"]
-	if hasLatitude && hasLongitude {
-		if latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 {
-			return 0, 0, errors.New("pickup coordinates are out of range")
-		}
-		return latitude, longitude, nil
-	}
-	if event.Pickup.Address.Latitude != nil && event.Pickup.Address.Longitude != nil {
-		latitude = *event.Pickup.Address.Latitude
-		longitude = *event.Pickup.Address.Longitude
-		if latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180 {
-			return 0, 0, errors.New("pickup coordinates are out of range")
-		}
-		return latitude, longitude, nil
-	}
-	return 0, 0, errors.New("delivery event has no pickup coordinates")
+	return strings.ToUpper(strings.TrimSpace(*event.Pickup.Address.State))
 }
 
 type delivery struct {
-	DeliveryID     uuid.UUID  `gorm:"column:delivery_id;type:uuid;primaryKey"`
-	CustomerUserID uuid.UUID  `gorm:"column:customer_user_id;type:uuid"`
-	PartnerUserID  *uuid.UUID `gorm:"column:partner_user_id;type:uuid"`
-	Status         string     `gorm:"column:status"`
+	DeliveryID          uuid.UUID  `gorm:"column:delivery_id;type:uuid;primaryKey"`
+	FreshmartCustomerID *uuid.UUID `gorm:"column:freshmart_customer_id;type:uuid"`
+	DriverID            *uuid.UUID `gorm:"column:driver_id;type:uuid"`
+	Status              string     `gorm:"column:status"`
 }
 
 func (delivery) TableName() string { return "deliveries" }
 
-type deliveryPartner struct {
-	UserID uuid.UUID `gorm:"column:user_id"`
-	Rating float64   `gorm:"column:rating"`
+type statePartnerAssignment struct {
+	StateCode     string    `gorm:"column:state_code"`
+	PartnerUserID uuid.UUID `gorm:"column:partner_user_id;type:uuid"`
 }
 
-func (deliveryPartner) TableName() string { return "delivery_partners" }
-
-type deliveryOffer struct {
-	OfferID       uuid.UUID  `gorm:"column:offer_id;type:uuid;primaryKey"`
-	DeliveryID    uuid.UUID  `gorm:"column:delivery_id;type:uuid"`
-	PartnerUserID uuid.UUID  `gorm:"column:partner_user_id;type:uuid"`
-	Status        string     `gorm:"column:status"`
-	OfferedAt     time.Time  `gorm:"column:offered_at"`
-	RespondedAt   *time.Time `gorm:"column:responded_at"`
-	ExpiresAt     time.Time  `gorm:"column:expires_at"`
-}
-
-func (deliveryOffer) TableName() string { return "delivery_offers" }
+func (statePartnerAssignment) TableName() string { return "delivery_state_partners" }
 
 type outboxEvent struct {
 	EventID       uuid.UUID `gorm:"column:event_id;type:uuid;primaryKey"`
@@ -162,17 +125,122 @@ func (value jsonb) Value() (driver.Value, error) {
 	return string(value), nil
 }
 
-type nearbyPartner struct {
-	ID       uuid.UUID
-	Distance float64
-}
-
 type matchingRetryState struct {
 	DeliveryID string    `json:"deliveryId"`
 	EventTopic string    `json:"eventTopic"`
 	Partition  int       `json:"partition"`
 	Offset     int64     `json:"offset"`
 	RetryAt    time.Time `json:"retryAt"`
+}
+
+type adminEmailChallenge struct {
+	ID         uuid.UUID  `gorm:"column:id;type:uuid;primaryKey"`
+	UserID     uuid.UUID  `gorm:"column:user_id;type:uuid"`
+	DeliveryID uuid.UUID  `gorm:"column:delivery_id;type:uuid"`
+	CodeHash   string     `gorm:"column:code_hash"`
+	ExpiresAt  time.Time  `gorm:"column:expires_at"`
+	UsedAt     *time.Time `gorm:"column:used_at"`
+	CreatedAt  time.Time  `gorm:"column:created_at"`
+}
+
+func (adminEmailChallenge) TableName() string { return "admin_email_challenges" }
+
+type assignmentContact struct {
+	UserID uuid.UUID `gorm:"column:user_id"`
+	Email  *string   `gorm:"column:email"`
+}
+
+type smtpAssignmentNotifier struct {
+	db     *gorm.DB
+	config settings
+}
+
+func newAssignmentNotifier(db *gorm.DB, config settings) assignmentNotifier {
+	return smtpAssignmentNotifier{db: db, config: config}
+}
+
+func isDevelopmentEnvironment(environment string) bool {
+	switch strings.ToLower(strings.TrimSpace(environment)) {
+	case "dev", "development":
+		return true
+	default:
+		return false
+	}
+}
+
+func (notifier smtpAssignmentNotifier) NotifyAssigned(ctx context.Context, deliveryID uuid.UUID) error {
+	if notifier.db == nil {
+		return nil
+	}
+	var contact assignmentContact
+	err := notifier.db.WithContext(ctx).
+		Table("deliveries").
+		Select("deliveries.driver_id AS user_id, delivery_partners.email").
+		Joins("JOIN delivery_partners ON delivery_partners.user_id = deliveries.driver_id").
+		Where("deliveries.delivery_id = ? AND deliveries.status = ?", deliveryID, "ASSIGNED").
+		Take(&contact).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("assigned partner email not found")
+	}
+	if err != nil {
+		return fmt.Errorf("load assigned partner email: %w", err)
+	}
+	if contact.Email == nil || strings.TrimSpace(*contact.Email) == "" {
+		return errors.New("assigned partner has no email address")
+	}
+
+	codeBytes := make([]byte, 4)
+	if _, err := rand.Read(codeBytes); err != nil {
+		return fmt.Errorf("generate assignment auth code: %w", err)
+	}
+	codeNumber := int(codeBytes[0])<<24 | int(codeBytes[1])<<16 | int(codeBytes[2])<<8 | int(codeBytes[3])
+	code := fmt.Sprintf("%06d", codeNumber%1000000)
+	codeHash := sha256.Sum256([]byte(code))
+	now := time.Now().UTC()
+	challenge := adminEmailChallenge{
+		ID: uuid.New(), UserID: contact.UserID, DeliveryID: deliveryID,
+		CodeHash: hex.EncodeToString(codeHash[:]), ExpiresAt: now.Add(15 * time.Minute),
+		CreatedAt: now,
+	}
+	if err := notifier.db.WithContext(ctx).Create(&challenge).Error; err != nil {
+		return fmt.Errorf("store assignment auth challenge: %w", err)
+	}
+
+	if isDevelopmentEnvironment(notifier.config.appEnvironment) {
+		log.Printf("development mode; not sending assignment email; code for delivery %s is %s",
+			deliveryID, code)
+		return nil
+	}
+
+	link := strings.TrimRight(notifier.config.adminURL, "/") + "?email=" +
+		url.QueryEscape(*contact.Email)
+	body := fmt.Sprintf(
+		"Subject: RouteRunner delivery assigned\r\n"+
+			"MIME-Version: 1.0\r\n"+
+			"Content-Type: text/plain; charset=UTF-8\r\n\r\n"+
+			"A delivery has been assigned to you.\r\n\r\n"+
+			"Auth code: %s\r\n"+
+			"Admin link: %s\r\n\r\n"+
+			"This code expires in 15 minutes.\r\n",
+		code, link)
+
+	if strings.TrimSpace(notifier.config.smtpHost) == "" {
+		if strings.EqualFold(notifier.config.appEnvironment, "production") {
+			return errors.New("SMTP_HOST is required when APP_ENV=production")
+		}
+		log.Printf("SMTP not configured; assignment code for %s is %s (email=%s)", deliveryID, code, *contact.Email)
+		return nil
+	}
+	address := notifier.config.smtpHost + ":" + notifier.config.smtpPort
+	var auth smtp.Auth
+	if notifier.config.smtpUsername != "" {
+		auth = smtp.PlainAuth("", notifier.config.smtpUsername, notifier.config.smtpPassword, notifier.config.smtpHost)
+	}
+	if err := smtp.SendMail(address, auth, notifier.config.smtpFrom, []string{*contact.Email}, []byte(body)); err != nil {
+		return fmt.Errorf("send assignment email: %w", err)
+	}
+	log.Printf("sent assignment email to partner %s for delivery %s", contact.UserID, deliveryID)
+	return nil
 }
 
 func (service *matchingService) consumeDeliveryEvents(ctx context.Context, reader *kafka.Reader) error {
@@ -183,31 +251,35 @@ func (service *matchingService) consumeDeliveryEvents(ctx context.Context, reade
 		}
 		switch event.eventType() {
 		case "DeliveryRequested":
-			radiusMiles, found, err := service.matchDeliveryAtRadii(ctx, event)
+			assigned, err := service.assignDelivery(ctx, event)
 			if err != nil {
-				return fmt.Errorf("match delivery event at offset %d: %w", message.Offset, err)
+				return fmt.Errorf("assign delivery event at offset %d: %w", message.Offset, err)
 			}
 			deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
 			if err != nil {
 				return fmt.Errorf("invalid delivery ID in event at offset %d: %w", message.Offset, err)
+			}
+			if assigned {
+				log.Printf("delivery request %s resolved for pickup state %q", deliveryID, event.pickupState())
+				if service.notifier != nil {
+					if err := service.notifier.NotifyAssigned(ctx, deliveryID); err != nil {
+						return fmt.Errorf("send assignment email for delivery %s: %w", deliveryID, err)
+					}
+				}
+				return nil
 			}
 			if err := service.writeRetryState(ctx, matchingRetryState{
 				DeliveryID: deliveryID.String(),
 				EventTopic: message.Topic,
 				Partition:  message.Partition,
 				Offset:     message.Offset,
-				RetryAt:    time.Now().UTC().Add(retryDelayForMatch(found)),
+				RetryAt:    time.Now().UTC().Add(matchingNoPartnerRetryDelay),
 			}); err != nil {
-				return fmt.Errorf("schedule matching retry for delivery %s: %w", deliveryID, err)
+				return fmt.Errorf("schedule state assignment retry for delivery %s: %w", deliveryID, err)
 			}
-			if found {
-				log.Printf("delivery %s matched at %.1f miles; retrying in %s if no driver accepts",
-					deliveryID, radiusMiles, matchingRetryDelay)
-			} else {
-				log.Printf("no available drivers found within 3 miles for delivery %s; retrying in %s",
-					deliveryID, matchingNoDriverRetryDelay)
-			}
-		case "OfferAcceptedByPartner", "DeliveryAssigned", "DeliveryCancelled", "DeliveryFailed":
+			log.Printf("no partner mapped for pickup state %q; retrying delivery %s in %s",
+				event.pickupState(), deliveryID, matchingNoPartnerRetryDelay)
+		case "DeliveryAssigned", "DeliveryCancelled", "DeliveryFailed":
 			deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
 			if err != nil {
 				return fmt.Errorf("invalid delivery ID in %s event at offset %d: %w", event.eventType(), message.Offset, err)
@@ -299,42 +371,37 @@ func (service *matchingService) processDueRetries(
 	defer service.retryStateMu.Unlock()
 
 	now := time.Now().UTC()
-	keys := make([]string, 0, len(states))
 	for key, state := range states {
-		if !state.RetryAt.After(now) {
-			keys = append(keys, key)
+		if state.RetryAt.After(now) {
+			continue
 		}
-	}
-	sort.Strings(keys)
-
-	for _, key := range keys {
-		state := states[key]
 		event, err := service.readRequestedEvent(ctx, state)
 		if err != nil {
 			return fmt.Errorf("reload Kafka request for delivery %s: %w", state.DeliveryID, err)
 		}
-		radiusMiles, found, err := service.matchDeliveryAtRadii(ctx, event)
+		assigned, err := service.assignDelivery(ctx, event)
 		if err != nil {
 			state.RetryAt = now.Add(matchingRetryFailureDelay)
 			if writeErr := service.writeRetryState(ctx, state); writeErr != nil {
 				return fmt.Errorf("reschedule retry for delivery %s after matching error %v: %w",
 					state.DeliveryID, err, writeErr)
 			}
-			log.Printf("matching retry failed for delivery %s; retrying after %s: %v",
+			log.Printf("state assignment retry failed for delivery %s; retrying after %s: %v",
 				state.DeliveryID, matchingRetryFailureDelay, err)
 			states[key] = state
 			continue
 		}
-		state.RetryAt = now.Add(retryDelayForMatch(found))
-		if err := service.writeRetryState(ctx, state); err != nil {
-			return fmt.Errorf("schedule next matching retry for delivery %s: %w", state.DeliveryID, err)
+		if assigned {
+			deliveryID, _ := uuid.Parse(state.DeliveryID)
+			if err := service.deleteRetryState(ctx, deliveryID); err != nil {
+				return fmt.Errorf("clear assigned delivery retry %s: %w", deliveryID, err)
+			}
+			delete(states, key)
+			continue
 		}
-		if found {
-			log.Printf("reprocessed delivery %s from Kafka; offers sent at %.1f miles, retrying in %s if none are accepted",
-				state.DeliveryID, radiusMiles, matchingRetryDelay)
-		} else {
-			log.Printf("no available drivers found within 3 miles for delivery %s; retrying in %s",
-				state.DeliveryID, matchingNoDriverRetryDelay)
+		state.RetryAt = now.Add(matchingNoPartnerRetryDelay)
+		if err := service.writeRetryState(ctx, state); err != nil {
+			return fmt.Errorf("schedule next state assignment retry for delivery %s: %w", state.DeliveryID, err)
 		}
 		states[key] = state
 	}
@@ -403,246 +470,111 @@ func (service matchingService) deleteRetryState(ctx context.Context, deliveryID 
 	return nil
 }
 
-func (service matchingService) matchDeliveryAtRadii(
+func (service matchingService) assignDelivery(
 	ctx context.Context,
 	event deliveryRequestedEvent,
-) (float64, bool, error) {
-	return matchAtSearchRadii(matchingSearchRadiiMiles[:], func(radiusMiles float64) (bool, error) {
-		return service.matchDelivery(ctx, event, radiusMiles)
-	})
-}
-
-func matchAtSearchRadii(
-	radii []float64,
-	match func(float64) (bool, error),
-) (float64, bool, error) {
-	for _, radiusMiles := range radii {
-		found, err := match(radiusMiles)
-		if err != nil {
-			return radiusMiles, false, err
-		}
-		if found {
-			return radiusMiles, true, nil
-		}
-	}
-	if len(radii) == 0 {
-		return 0, false, nil
-	}
-	return radii[len(radii)-1], false, nil
-}
-
-func retryDelayForMatch(found bool) time.Duration {
-	if found {
-		return matchingRetryDelay
-	}
-	return matchingNoDriverRetryDelay
-}
-
-func (service matchingService) matchDelivery(
-	ctx context.Context,
-	event deliveryRequestedEvent,
-	radiusMiles float64,
 ) (bool, error) {
 	deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
 	if err != nil {
 		return false, fmt.Errorf("invalid delivery ID: %w", err)
 	}
-	latitude, longitude, err := event.pickupCoordinates()
-	if err != nil {
-		return false, err
-	}
-	locations, err := service.redis.GeoSearchLocation(ctx, service.config.locationKey, &redis.GeoSearchLocationQuery{
-		GeoSearchQuery: redis.GeoSearchQuery{
-			Longitude:  longitude,
-			Latitude:   latitude,
-			Radius:     radiusMiles,
-			RadiusUnit: "mi",
-			Sort:       "ASC",
-		},
-		WithDist: true,
-	}).Result()
-	if err != nil {
-		return false, fmt.Errorf("search nearby partner locations: %w", err)
-	}
-
-	now := time.Now().UTC()
-	nearby := make([]nearbyPartner, 0, len(locations))
-	for _, location := range locations {
-		partnerID, err := uuid.Parse(location.Name)
-		if err != nil {
-			log.Printf("ignoring Redis GEO member with invalid partner UUID %q", location.Name)
-			continue
-		}
-		updatedAt, err := service.redis.HGet(ctx, service.config.locationTimestampKey, partnerID.String()).Result()
-		if err != nil {
-			if errors.Is(err, redis.Nil) {
-				continue
-			}
-			return false, fmt.Errorf("read location freshness for partner %s: %w", partnerID, err)
-		}
-		capturedAt, err := parseLocationTimestamp(updatedAt)
-		if err != nil {
-			return false, fmt.Errorf("invalid location timestamp for partner %s: %w", partnerID, err)
-		}
-		if !isLocationFresh(capturedAt, now, service.config.locationMaxAge) {
-			continue
-		}
-
-		nearby = append(nearby, nearbyPartner{ID: partnerID, Distance: location.Dist})
-	}
-	if len(nearby) == 0 {
+	state := event.pickupState()
+	if state == "" {
 		return false, nil
 	}
 
-	partnerIDs := make([]uuid.UUID, 0, len(nearby))
-	for _, candidate := range nearby {
-		partnerIDs = append(partnerIDs, candidate.ID)
-	}
-	var eligible []deliveryPartner
-	if err := service.db.WithContext(ctx).
-		Where("user_id IN ? AND rating >= ? AND status = ?", partnerIDs, 4.0, "ACTIVE").
-		Find(&eligible).Error; err != nil {
-		return false, fmt.Errorf("load qualified delivery partners: %w", err)
-	}
-	qualified := make(map[uuid.UUID]struct{}, len(eligible))
-	for _, partner := range eligible {
-		qualified[partner.UserID] = struct{}{}
-	}
-	nearby = filterEligible(nearby, qualified)
-
-	available := make([]nearbyPartner, 0, len(nearby))
-	for _, candidate := range nearby {
-		isAvailable, err := service.redis.SIsMember(ctx, service.config.availabilityKey, candidate.ID.String()).Result()
-		if err != nil {
-			return false, fmt.Errorf("check availability for partner %s: %w", candidate.ID, err)
-		}
-		if isAvailable {
-			available = append(available, candidate)
-		}
-	}
-	if len(available) == 0 {
-		return false, nil
-	}
-	var existingOffers []deliveryOffer
-	if err := service.db.WithContext(ctx).
-		Select("partner_user_id").
-		Where("delivery_id = ?", deliveryID).
-		Find(&existingOffers).Error; err != nil {
-		return false, fmt.Errorf("load previously offered partners for delivery %s: %w", deliveryID, err)
-	}
-	previouslyOffered := make(map[uuid.UUID]struct{}, len(existingOffers))
-	for _, offer := range existingOffers {
-		previouslyOffered[offer.PartnerUserID] = struct{}{}
-	}
-	available = excludePreviouslyOffered(available, previouslyOffered)
-	if len(available) == 0 {
-		return false, nil
-	}
-	selected := selectTopPartners(available, offersPerDelivery)
-	if err := service.persistOffers(ctx, deliveryID, selected); err != nil {
-		return false, err
-	}
-	return len(selected) > 0, nil
-}
-
-func selectTopPartners(candidates []nearbyPartner, limit int) []nearbyPartner {
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Distance < candidates[j].Distance })
-	if len(candidates) > limit {
-		candidates = candidates[:limit]
-	}
-	return candidates
-}
-
-func filterEligible(candidates []nearbyPartner, qualified map[uuid.UUID]struct{}) []nearbyPartner {
-	result := candidates[:0]
-	for _, candidate := range candidates {
-		if _, ok := qualified[candidate.ID]; ok {
-			result = append(result, candidate)
-		}
-	}
-	return result
-}
-
-func excludePreviouslyOffered(candidates []nearbyPartner, previouslyOffered map[uuid.UUID]struct{}) []nearbyPartner {
-	result := candidates[:0]
-	for _, candidate := range candidates {
-		if _, ok := previouslyOffered[candidate.ID]; !ok {
-			result = append(result, candidate)
-		}
-	}
-	return result
-}
-
-func parseLocationTimestamp(value string) (time.Time, error) {
-	if timestamp, err := time.Parse(time.RFC3339Nano, value); err == nil {
-		return timestamp, nil
-	}
-	timestamp, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("timestamp must be RFC3339 or Unix milliseconds: %w", err)
-	}
-	return time.UnixMilli(timestamp), nil
-}
-
-func isLocationFresh(capturedAt, now time.Time, maxAge time.Duration) bool {
-	return !capturedAt.After(now.Add(30*time.Second)) && now.Sub(capturedAt) <= maxAge
-}
-
-func (service matchingService) persistOffers(ctx context.Context, deliveryID uuid.UUID, candidates []nearbyPartner) error {
-	now := time.Now().UTC()
-	return service.db.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
+	assigned := false
+	err = service.db.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
 		var requested delivery
 		if err := transaction.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("delivery_id", "freshmart_customer_id", "driver_id", "status").
 			First(&requested, "delivery_id = ?", deliveryID).Error; err != nil {
 			return fmt.Errorf("lock delivery: %w", err)
 		}
-		if requested.Status != "REQUESTED" && requested.Status != "MATCHING" {
+		if requested.DriverID != nil || (requested.Status != "REQUESTED" && requested.Status != "MATCHING") {
+			assigned = true
 			return nil
 		}
-		for _, candidate := range candidates {
-			offerID := uuid.New()
-			expiresAt := now.Add(service.config.offerTTL)
-			offer := deliveryOffer{
-				OfferID:       offerID,
-				DeliveryID:    deliveryID,
-				PartnerUserID: candidate.ID,
-				Status:        "SENT",
-				OfferedAt:     now,
-				ExpiresAt:     expiresAt,
-			}
-			result := transaction.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "delivery_id"}, {Name: "partner_user_id"}},
-				DoNothing: true,
-			}).Create(&offer)
-			if result.Error != nil {
-				return fmt.Errorf("create delivery offer for partner %s: %w", candidate.ID, result.Error)
-			}
-			if result.RowsAffected == 0 {
-				continue
-			}
-			payload, err := json.Marshal(map[string]any{
-				"eventType":     "OfferSentToPartner",
-				"offerId":       offerID,
-				"deliveryId":    deliveryID,
-				"partnerUserId": candidate.ID,
-				"status":        "SENT",
-				"expiresAt":     expiresAt,
-			})
-			if err != nil {
-				return fmt.Errorf("serialize offer event: %w", err)
-			}
-			event := outboxEvent{
-				EventID:       uuid.New(),
-				AggregateType: "delivery",
-				AggregateID:   deliveryID,
-				EventType:     "OfferSentToPartner",
-				Payload:       jsonb(payload),
-				CreatedAt:     now,
-			}
-			if err := transaction.Create(&event).Error; err != nil {
-				return fmt.Errorf("create offer outbox event for partner %s: %w", candidate.ID, err)
-			}
+
+		var mapping statePartnerAssignment
+		err := transaction.Table("delivery_state_partners").
+			Select("delivery_state_partners.state_code", "delivery_state_partners.partner_user_id").
+			Where("UPPER(BTRIM(delivery_state_partners.state_code)) = ?", state).
+			First(&mapping).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
 		}
+		if err != nil {
+			return fmt.Errorf("find partner for state %q: %w", state, err)
+		}
+
+		now := time.Now().UTC()
+		update := transaction.Model(&delivery{}).
+			Where("delivery_id = ? AND driver_id IS NULL AND status IN ?",
+				deliveryID, []string{"REQUESTED", "MATCHING"}).
+			Updates(map[string]any{
+				"driver_id":   mapping.PartnerUserID,
+				"status":      "ASSIGNED",
+				"assigned_at": now,
+			})
+		if update.Error != nil {
+			return fmt.Errorf("assign delivery to partner %s: %w", mapping.PartnerUserID, update.Error)
+		}
+		if update.RowsAffected != 1 {
+			return nil
+		}
+		if err := createAssignmentEvent(transaction, deliveryID, requested.FreshmartCustomerID, mapping.PartnerUserID, state, now); err != nil {
+			return err
+		}
+		assigned = true
 		return nil
 	})
+	if err != nil {
+		return false, err
+	}
+	return assigned, nil
+}
+
+func createAssignmentEvent(
+	transaction *gorm.DB,
+	deliveryID uuid.UUID, customerID *uuid.UUID, partnerID uuid.UUID,
+	state string,
+	occurredAt time.Time,
+) error {
+	eventID := uuid.New()
+	payload, err := json.Marshal(map[string]any{
+		"event_id":            eventID,
+		"eventType":           "DeliveryAssigned",
+		"deliveryId":          deliveryID,
+		"customer_id":         customerID,
+		"delivery_partner_id": partnerID,
+		"partnerUserId":       partnerID,
+		"pickup_state":        state,
+		"timestamp":           occurredAt,
+		"status":              "ASSIGNED",
+		"version":             1,
+	})
+	if err != nil {
+		return fmt.Errorf("serialize delivery assignment event: %w", err)
+	}
+	if err := transaction.Create(&outboxEvent{
+		EventID:       eventID,
+		AggregateType: "delivery",
+		AggregateID:   deliveryID,
+		EventType:     "DeliveryAssigned",
+		Payload:       jsonb(payload),
+		CreatedAt:     occurredAt,
+	}).Error; err != nil {
+		return fmt.Errorf("write delivery assignment outbox event: %w", err)
+	}
+	if err := transaction.Create(&deliveryEventAudit{
+		EventID:    eventID,
+		DeliveryID: deliveryID,
+		EventType:  "DeliveryAssigned",
+		Payload:    jsonb(payload),
+		CreatedAt:  occurredAt,
+	}).Error; err != nil {
+		return fmt.Errorf("audit delivery assignment event: %w", err)
+	}
+	return nil
 }

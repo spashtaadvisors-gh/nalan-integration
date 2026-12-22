@@ -1,56 +1,88 @@
-# Delivery service
+# Delivery Service
 
-The delivery service is a Gin-based Go HTTPS API. `POST /delivery` accepts
-requests over TLS. The service validates the requesting user and role headers,
-then inserts the delivery and its `DeliveryRequested` outbox event in one
-PostgreSQL transaction. The event payload includes `eventType` so consumers of
-`delivery-events` can route it.
+The Go HTTPS service accepts grocery delivery requests from the web app's
+backend at `POST /delivery`. It requires a verified client certificate (mTLS);
+customer identity is request data and is not used to authenticate the calling
+application. The service validates the external customer UUID's format and
+request, then writes the delivery and `DeliveryRequested` outbox event in one
+PostgreSQL transaction. It does not look up or require a customer account.
 
-Only callers with the `customer` role may create a delivery. `X-User-Id` must
-be a UUID present in `users.user_id`. Partner milestone reports require the
-`delivery_partner` role and must come from the partner assigned to that
-delivery. The success response is returned directly to the gateway on the
-same HTTPS request after the transaction commits.
+## TLS configuration
 
-## Configuration
-
-The service requires these environment variables:
+The service loads its server certificate, private key, and trusted client CA
+from:
 
 ```text
-DATABASE_URL
+/run/secrets/tls-cert
+/run/secrets/tls-key
+/run/secrets/client-ca
 ```
 
-Optional settings:
+The listener requires and verifies a client certificate signed by the
+configured CA. Do not expose the CA private key to the service. In production,
+use a managed CA and issue a dedicated client certificate to the web app's
+backend; rotate and revoke client certificates through that CA. The local
+certificate generator creates development-only client credentials.
 
-```text
-LISTEN_ADDR=:8443
-```
+The launcher mounts these paths using `DELIVERY_TLS_CERTIFICATE_PATH`,
+`DELIVERY_TLS_PRIVATE_KEY_PATH`, and `DELIVERY_CLIENT_CA_PATH`.
 
-At startup, the service loads its server certificate from
-`/run/secrets/tls-cert` and its private key from `/run/secrets/tls-key`. These
-files must be mounted into the container; they are not packaged in the image. The
-`scripts/start-delivery-service.sh` launcher mounts the locally generated
-certificates there and accepts host paths through
-`DELIVERY_TLS_CERTIFICATE_PATH` and `DELIVERY_TLS_PRIVATE_KEY_PATH`.
-
-## Request
+## Create a delivery
 
 ```http
 POST /delivery
 Content-Type: application/json
-X-User-Id: <user UUID>
-X-User-Roles: customer
 ```
 
-The JSON body contains `pickup` and `dropoff` contact details and addresses,
-including latitude and longitude. The service returns `201 Created` with the
-new delivery ID and `REQUESTED` status. Invalid requests receive a `4xx`
-response; database failures receive `500`.
+No user or role headers are used to authenticate the application. The body includes the external `customerId` UUID, Freshmart order ID and
+number, integer `pickupWarehouseId`, and `pickup`/`dropoff` contact details,
+addresses, coordinates, and states:
 
-## Partner delivery milestones
+```json
+{
+  "customerId": "<customer UUID>",
+  "freshmartOrderId": 12345,
+  "freshmartOrderNumber": "FM-12345",
+  "pickupWarehouseId": 17,
+  "pickup": {
+    "contactName": "Store",
+    "contactPhone": "+14155550101",
+    "address": {
+      "line1": "1 Market St",
+      "city": "San Francisco",
+      "state": "CA",
+      "postalCode": "94105",
+      "country": "US",
+      "latitude": 37.7936,
+      "longitude": -122.3958
+    }
+  },
+  "dropoff": {
+    "contactName": "Customer",
+    "contactPhone": "+14155550102",
+    "address": {
+      "line1": "2 Mission St",
+      "city": "San Francisco",
+      "state": "CA",
+      "postalCode": "94105",
+      "country": "US",
+      "latitude": 37.7897,
+      "longitude": -122.3958
+    }
+  }
+}
+```
 
-`POST /delivery/{delivery_id}/milestones` accepts authenticated reports from
-the assigned partner over TLS:
+Both address states are required; the pickup state selects the delivery
+partner. The service returns `201 Created` with the delivery ID and
+`REQUESTED` status. Invalid requests receive a `4xx`; database failures receive
+`500`.
+
+## Partner milestones
+
+`POST /delivery/{delivery_id}/milestones` records partner progress. The web
+application's authenticated backend calls this endpoint using its mTLS client
+identity and supplies the authenticated partner identity in internal headers:
 
 ```http
 POST /delivery/<delivery UUID>/milestones
@@ -61,22 +93,19 @@ X-User-Roles: delivery_partner
 {"eventType":"PartnerArrivedAtPickup"}
 ```
 
-Supported events, in order, are `PartnerArrivedAtPickup`, `ItemPickedUp`,
-`PartnerArrivedAtDropoff`, and `ItemDelivered`. `DeliveryFailed` may be
-reported while the delivery is `ASSIGNED` or `PICKED_UP`. Pickup and delivered
-reports update the delivery status and their respective timestamps; arrival
-events advance milestone history without changing the status. Each accepted
-milestone is audited and written to `outbox_events` in the same transaction as
-any delivery-state change. Repeating an already recorded milestone is
-idempotent. Invalid transitions or reports from a non-assigned partner return
-`409 Conflict`.
+The caller must be a `delivery_partner` and must match the partner assigned to
+that delivery. Supported events are `PartnerArrivedAtPickup`, `ItemPickedUp`,
+`PartnerArrivedAtDropoff`, `ItemDelivered`, and `DeliveryFailed`. Milestones
+are ordered, audited, and written to `outbox_events` in the same transaction
+as any delivery-state change. Repeating an already recorded milestone is
+idempotent. Invalid transitions return `409 Conflict`.
 
-The Outbox Service publishes delivery lifecycle event types, including these
-milestones, to Kafka's `delivery-events` topic.
+The Admin Service uses `ItemPickedUp` to move `ASSIGNED` -> `PICKED_UP`, then
+`ItemDelivered` to move `PICKED_UP` -> `DELIVERED`.
+
+`GET /healthz` checks PostgreSQL connectivity.
 
 ## Build and run
-
-Build the image from the repository root:
 
 ```sh
 docker build \
@@ -85,11 +114,8 @@ docker build \
   delivery_service
 ```
 
-The container listens on port `8443`. Generate the local self-signed
-certificates with `scripts/generate-tls-certs.sh --out-dir /home/settiy`
-before using the launcher.
-The database tables are managed externally; the service uses GORM entities
-but does not automatically create or alter the schema.
-
-The launcher runs the service as the host user so it can read the mounted
-private key.
+The service listens on port `8443`. Run
+`scripts/generate-tls-certs.sh --out-dir <cert-dir>` for local certificates,
+then configure the Delivery Service launcher to mount the service certificate,
+key, and trusted client CA. The service uses GORM but does not manage schema
+migrations.

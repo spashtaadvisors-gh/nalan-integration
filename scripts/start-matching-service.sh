@@ -40,15 +40,16 @@ docker run --detach \
   --mount "type=bind,source=${server_private_key_path},target=/run/secrets/tls-key,readonly" \
   --mount "type=bind,source=${kafka_ca_file},target=/run/secrets/kafka/kafka-broker_pubk.crt,readonly" \
   --env "DATABASE_URL=${database_url}" \
-  --env "REDIS_URL=${REDIS_URL:-redis://redis:6379/0}" \
   --env "KAFKA_ENDPOINT=${KAFKA_ENDPOINT:-kafka:9092}" \
   --env "KAFKA_SSL_CA_FILE=/run/secrets/kafka/kafka-broker_pubk.crt" \
   --env "KAFKA_MATCHING_SERVICE_USERNAME=${KAFKA_MATCHING_SERVICE_USERNAME:-matching-service}" \
   --env "KAFKA_MATCHING_SERVICE_PASSWORD=${KAFKA_MATCHING_SERVICE_PASSWORD}" \
+  --env "APP_ENV=${APP_ENV:-development}" \
+  --env "ADMIN_URL=${ADMIN_URL:-http://localhost:8446/admin}" \
+  --env "SMTP_HOST=${SMTP_HOST:-}" \
+  --env "SMTP_PORT=${SMTP_PORT:-587}" \
+  --env "SMTP_USERNAME=${SMTP_USERNAME:-}" \
+  --env "SMTP_PASSWORD=${SMTP_PASSWORD:-}" \
+  --env "SMTP_FROM=${SMTP_FROM:-no-reply@routerunner.local}" \
   --env "LISTEN_ADDR=:8443" \
-  --env "REDIS_PARTNER_GEO_KEY=${REDIS_PARTNER_GEO_KEY:-routerunner:partners:locations}" \
-  --env "REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY=${REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY:-partner-location-updated-at}" \
-  --env "REDIS_AVAILABLE_PARTNERS_KEY=${REDIS_AVAILABLE_PARTNERS_KEY:-available-partners}" \
-  --env "PARTNER_LOCATION_MAX_AGE=${PARTNER_LOCATION_MAX_AGE:-60m}" \
-  --env "OFFER_TTL=${OFFER_TTL:-5m}" \
   "$image"

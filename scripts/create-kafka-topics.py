@@ -17,7 +17,6 @@ from aiokafka.errors import TopicAlreadyExistsError
 MATCHING_RETRY_STATE_TOPIC = "delivery-matching-retry-state"
 TOPICS: tuple[str, ...] = (
     "delivery-events",
-    "partner.location.v1",
     MATCHING_RETRY_STATE_TOPIC,
 )
 

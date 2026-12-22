@@ -16,8 +16,4 @@ export type Delivery = DeliveryInput & ({
   status: DeliveryStatus;
   /** @nullable */
   createdAt?: Date | null;
-  /** @nullable */
-  driverCurrentLat?: number | null;
-  /** @nullable */
-  driverCurrentLng?: number | null;
 });

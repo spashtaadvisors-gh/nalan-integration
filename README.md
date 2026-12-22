@@ -1,83 +1,62 @@
 # RouteRunner backend
 
-This repository contains the RouteRunner backend services and their local
-Docker build and startup scripts. The application services, Redis, and Kafka
-run in Docker. PostgreSQL must be installed and run directly on the Linux host;
-do not run PostgreSQL in a container.
+This repository contains the RouteRunner backend services and local Docker
+build/start scripts. Application services and Kafka run in Docker.
+PostgreSQL must run directly on the Linux host; do not run PostgreSQL in a
+container.
 
 ## Prerequisites
 
 - Docker, OpenSSL, and Java `keytool`
 - Python 3 and a virtual environment
-- PostgreSQL installed and running on the Linux host, with a RouteRunner
-  database and login role
+- PostgreSQL on the Linux host, with a RouteRunner database and login role
 
-The service launchers expect the database URL in `DATABASE_URL`. They rewrite
-the hostname `postgres` to `host.docker.internal` by default; set
-`DATABASE_HOST` if needed. Configure host PostgreSQL to listen on an address
-reachable from Docker and allow connections from the Docker network in
-`pg_hba.conf`.
+The launchers expect `DATABASE_URL` and rewrite the hostname `postgres` to
+`host.docker.internal` by default. Set `DATABASE_HOST` to override it.
+Configure host PostgreSQL to accept connections from the Docker network.
 
-## Environment variables
+## Configure
 
-Create `scripts/setenv.sh` with the following exports. Replace each
-`<<replace-me>>` value with your local database or Kafka configuration. Use the
-same password for `KAFKA_KEYSTORE_PASSWORD` and `KAFKA_KEY_PASSWORD`. The
-database name and role must match the ones created in the database setup step.
-`APP_ENV=development` enables local OTP testing; do not use it in production.
+Create `scripts/setenv.sh` with local values, then source it. Keep credentials
+out of source control:
 
 ```sh
-export DATABASE_URL='postgresql+asyncpg://appuser:<<replace-me>>@postgres:5432/routerunnerdb'
-export REDIS_URL='redis://redis:6379/0'
-export KAFKA_KEYSTORE_PASSWORD='<<replace-me>>'
+export DATABASE_URL='postgresql+asyncpg://appuser:<password>@postgres:5432/routerunnerdb'
+export KAFKA_KEYSTORE_PASSWORD='<password>'
+export KAFKA_KEY_PASSWORD='<same-password>'
 export KAFKA_BROKER_SASL_USERNAME='kafka_broker_user'
-export KAFKA_BROKER_SASL_PASSWORD='<<replace-me>>'
+export KAFKA_BROKER_SASL_PASSWORD='<password>'
 export KAFKA_ADMIN_SASL_USERNAME='kafka_admin_user'
-export KAFKA_ADMIN_SASL_PASSWORD='<<replace-me>>'
+export KAFKA_ADMIN_SASL_PASSWORD='<password>'
 export KAFKA_UI_SASL_USERNAME='kafka_ui_user'
-export KAFKA_UI_SASL_PASSWORD='<<replace-me>>'
+export KAFKA_UI_SASL_PASSWORD='<password>'
 export KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME='kafka_outbox_service_user'
-export KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD='<<replace-me>>'
+export KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD='<password>'
 export KAFKA_MATCHING_SERVICE_USERNAME='kafka_matching_service_user'
-export KAFKA_MATCHING_SERVICE_PASSWORD='<<replace-me>>'
-export KAFKA_NOTIFICATION_SERVICE_USERNAME='kafka_notification_service_user'
-export KAFKA_NOTIFICATION_SERVICE_PASSWORD='<<replace-me>>'
+export KAFKA_MATCHING_SERVICE_PASSWORD='<password>'
 export KAFKA_SSL_CA_FILE="$PWD/certs/kafka-broker_pubk.crt"
-export KAFKA_KEY_PASSWORD='<<replace-me>>'
 export APP_ENV='development'
 ```
 
-Keep `scripts/setenv.sh` local and do not commit real credentials. After
-creating it, load the variables with `source ./scripts/setenv.sh`.
+## Prepare and start services
 
-## Start the backend
-
-Run commands from the repository root. Keep the environment loaded in the
-same terminal for all subsequent commands.
-
-1. **Configure local environment variables.** Create `scripts/setenv.sh` with
-   the variables listed above, replace all `<<replace-me>>` values, then load it
-   before starting any services:
-
-   ```sh
-   source ./scripts/setenv.sh
-   ```
-
-2. **Prepare the host database.** On the Linux host's PostgreSQL instance,
-   create the `routerunnerdb` database and application role if they do not
-   already exist. Set `DATABASE_URL` to connect to `routerunnerdb`, then create
-   its schema, including the mobile authentication challenge table, by
-   applying `sql/postgres-ddl.sql`. If `DATABASE_URL` uses the
-   `postgresql+asyncpg` scheme, convert it for `psql` as shown:
+1. Create the database and application role. Apply the full schema to a new
+   database:
 
    ```sh
    PSQL_DATABASE_URL="${DATABASE_URL/postgresql+asyncpg/postgresql}"
    psql "$PSQL_DATABASE_URL" -f sql/postgres-ddl.sql
    ```
 
-3. **Create certificates and the Kafka keystore** if you do not already have
-   them. Use the same directory for all generated certificates so the
-   launchers can be pointed to them:
+   For an existing database, apply the new state-partner mapping table:
+
+   ```sh
+   psql "$PSQL_DATABASE_URL" -f sql/migrations/001_delivery_state_partners.sql
+   psql "$PSQL_DATABASE_URL" -f sql/migrations/002_admin_email_auth.sql
+   ```
+
+2. Create local service certificates and a development client CA, then create
+   the Kafka keystore:
 
    ```sh
    CERT_DIR="$PWD/certs"
@@ -85,146 +64,127 @@ same terminal for all subsequent commands.
    ./scripts/create-kafka-broker-credentials.sh --outdir "$CERT_DIR"
    ```
 
-   The broker credentials script prompts for a keystore password. Set
-   `KAFKA_KEYSTORE_PASSWORD` and `KAFKA_KEY_PASSWORD` to that same password.
-   Point topic creation at the broker certificate. The launch scripts have
-   different default certificate locations, so point them to the generated
-   files:
+   The broker credential script reuses the configured `KAFKA_KEYSTORE_PASSWORD`.
+   If it is unset, the script prompts for a password; set that same value in
+   `scripts/setenv.sh` before starting Kafka.
+
+   The generated `web-backend-client.crt` and `.key` are a development client
+   identity for the web app's backend. Keep the private key secret. The
+   CA private key (`delivery-client-ca.key`) must be kept separate from
+   deployed services. Production deployments should issue client certificates
+   from a separately managed CA and mount only the CA certificate into the
+   Delivery Service.
+
+   Point launchers to the generated files:
 
    ```sh
    export KAFKA_SSL_CA_FILE="$CERT_DIR/kafka-broker_pubk.crt"
    export DELIVERY_TLS_CERTIFICATE_PATH="$CERT_DIR/delivery-service.crt"
    export DELIVERY_TLS_PRIVATE_KEY_PATH="$CERT_DIR/delivery-service.key"
+   export DELIVERY_CLIENT_CA_PATH="$CERT_DIR/delivery-client-ca.crt"
    export MATCHING_TLS_CERTIFICATE_PATH="$CERT_DIR/matching-service.crt"
    export MATCHING_TLS_PRIVATE_KEY_PATH="$CERT_DIR/matching-service.key"
-   export WEBSOCKET_GATEWAY_TLS_CERTIFICATE_PATH="$CERT_DIR/websocket-gateway.crt"
-   export WEBSOCKET_GATEWAY_TLS_PRIVATE_KEY_PATH="$CERT_DIR/websocket-gateway.key"
+   export ADMIN_AUTH_CLIENT_CERTIFICATE_PATH="$CERT_DIR/admin-auth-client.crt"
+   export ADMIN_AUTH_CLIENT_PRIVATE_KEY_PATH="$CERT_DIR/admin-auth-client.key"
+   export DELIVERY_SERVER_CA_PATH="$CERT_DIR/delivery-service.crt"
+   export ADMIN_URL='http://localhost:8446/admin'
    ```
 
-   The topic creation script resolves a relative `KAFKA_SSL_CA_FILE` path from
-   the current working directory; use the repository root or set an absolute
-   path.
-
-   The Kafka broker launcher expects `certs/broker.keystore.jks` and
-   `certs/kafka-broker_pubk.crt` in this repository.
-
-4. **Create the Docker network and build images.** The launch scripts use the
-   `routerunner-net` network. The build script removes existing backend
-   containers with its known names before building images.
+3. Create the Docker network, build images, and configure Kafka:
 
    ```sh
    docker network create routerunner-net
    ./scripts/build-containers.sh
-   ```
-
-5. **Configure Kafka.** Run the combined Kafka setup script. It starts Kafka
-   and Kafka UI, configures service credentials and ACLs, and creates the
-   required topics:
-
-   ```sh
    python3 -m venv .venv
    .venv/bin/pip install -r scripts/requirements.txt
    ./scripts/setup-kafka.sh
    ```
 
-6. **Start Redis and the application services.** The manager starts Redis
-   before launching the application services, which use the images built
-   above:
+4. Start and stop the services:
 
    ```sh
    ./scripts/manage-services.sh start
-   ```
-
-   Stop and remove these service containers with:
-
-   ```sh
    ./scripts/manage-services.sh stop
    ```
 
-The launchers publish the delivery service on port `8443`, the matching
-service on `8444`, and the WebSocket Gateway on `8445` by default. Kafka UI is
-available on port `8080`. Use `docker container ls` and
-`docker logs <container-name>` to check startup and diagnose failures.
+The Delivery Service is published on port `8443`, Matching Service on `8444`,
+Admin on `8446`, and Kafka UI on `8080`. The matching service
+assigns delivery partners from PostgreSQL state mappings and does not use Redis
+for partner locations.
 
-## Test delivery request creation
+## Provision delivery partners and state mappings
 
-These steps exercise the customer sign-in, WebSocket Gateway, Delivery
-Service, and outbox flow against the locally running backend. Use development
-OTP mode only for local testing; it returns the OTP in the response.
+Create delivery partner accounts directly in PostgreSQL. Then assign each
+supported pickup state to a delivery partner:
 
-1. The backend, including the Mobile Auth Service, should already be running
-   from the steps above. Ensure `APP_ENV=development` was set in
-   `scripts/setenv.sh` and sourced before running
-   `./scripts/manage-services.sh start`; do not start the service a second time.
-   If it was started without development mode, restart it with
-   `APP_ENV=development ./scripts/start-mobile-auth-service.sh` before
-   continuing.
+```sql
+INSERT INTO delivery_partners (email, first_name, last_name)
+VALUES ('partner@example.com', 'Alex', 'Driver')
+RETURNING user_id;
 
-2. Request an OTP from the public gateway. Use a phone number not already
-   registered for a new customer, and keep the same device ID for verification:
+INSERT INTO delivery_state_partners (state_code, partner_user_id)
+VALUES ('CA', '<partner-user-uuid>');
+```
 
-   ```sh
-   export PHONE='+14155550123'
-   export DEVICE_ID="$(openssl rand -hex 32)"
-   curl --insecure --silent --show-error \
-     --request POST https://localhost:8445/api/mobile/auth/start \
-     --header 'Content-Type: application/json' \
-     --data "{\"phone\":\"$PHONE\",\"deviceId\":\"$DEVICE_ID\"}"
-   ```
+State codes must be uppercase and unique. A delivery for an unmapped state
+remains `REQUESTED`; the Matching Service retries the mapping periodically.
+Configure an operational alert for requests that remain unassigned.
 
-   Copy `debugCode` from the response. For a previously trusted device, the
-   response may instead contain an access `token`; use that token below.
+## Create a delivery request
 
-3. For a new device, verify the OTP and copy the returned `token`:
+The web app's backend calls `POST /delivery` directly over mTLS. The caller
+certificate must chain to the CA trusted by the Delivery Service. The sample
+certificates generated above are for local testing only:
 
-   ```sh
-   curl --insecure --silent --show-error \
-     --request POST https://localhost:8445/api/mobile/auth/verify \
-     --header 'Content-Type: application/json' \
-     --data "{\"phone\":\"$PHONE\",\"deviceId\":\"$DEVICE_ID\",\"code\":\"<debugCode>\"}"
-   ```
+```sh
+curl --silent --show-error \
+  --cacert "$CERT_DIR/delivery-service.crt" \
+  --cert "$CERT_DIR/web-backend-client.crt" \
+  --key "$CERT_DIR/web-backend-client.key" \
+  --request POST https://127.0.0.1:8443/delivery \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "customerId": "<external-customer-uuid>",
+    "freshmartOrderId": 12345,
+    "freshmartOrderNumber": "FM-12345",
+    "pickupWarehouseId": 17,
+    "pickup": {
+      "contactName": "Store",
+      "contactPhone": "+14155550101",
+      "address": {
+        "line1": "1 Market St",
+        "city": "San Francisco",
+        "state": "CA",
+        "postalCode": "94105",
+        "country": "US",
+        "latitude": 37.7936,
+        "longitude": -122.3958
+      }
+    },
+    "dropoff": {
+      "contactName": "Customer",
+      "contactPhone": "+14155550102",
+      "address": {
+        "line1": "2 Mission St",
+        "city": "San Francisco",
+        "state": "CA",
+        "postalCode": "94105",
+        "country": "US",
+        "latitude": 37.7897,
+        "longitude": -122.3958
+      }
+    }
+  }'
+```
 
-   If the response has `"needsRegistration": true`, create the customer
-   profile before continuing:
-
-   ```sh
-   export ACCESS_TOKEN='<token>'
-   curl --insecure --silent --show-error \
-     --request PUT https://localhost:8445/api/profiles/me \
-     --header "Authorization: Bearer $ACCESS_TOKEN" \
-     --header 'Content-Type: application/json' \
-     --data '{"role":"customer","displayName":"Test Customer"}'
-   ```
-
-   For an already trusted device, set `ACCESS_TOKEN` to the token returned by
-   the start request. Keep tokens and device IDs private.
-
-4. Connect to the gateway WebSocket using `wscat` and the access token:
-
-   ```sh
-   npx --yes wscat -c wss://localhost:8445/ws \
-     -H "Authorization: Bearer $ACCESS_TOKEN" --no-check
-   ```
-
-   After receiving `connection.established`, send this message (replace the
-   sample addresses and coordinates as needed):
-
-   ```json
-   {"type":"delivery.request","request":{"pickup":{"contactName":"Sender","contactPhone":"+14155550101","address":{"line1":"1 Market St","city":"San Francisco","country":"US","latitude":37.7936,"longitude":-122.3958}},"dropoff":{"contactName":"Recipient","contactPhone":"+14155550102","address":{"line1":"2 Mission St","city":"San Francisco","country":"US","latitude":37.7897,"longitude":-122.3958}}}}
-   ```
-
-   A successful request returns a `delivery.created` message with a delivery
-   ID and `REQUESTED` status. The Delivery Service writes the delivery and its
-   `DeliveryRequested` outbox event in the same database transaction. If the
-   request fails, inspect the response and the `websocket-gateway`,
-   `delivery-service`, and `outbox-service` container logs.
+The response is `201 Created` with a delivery ID and `REQUESTED` status. The
+Delivery Service writes the delivery and `DeliveryRequested` outbox event in
+one transaction. Matching assigns the partner configured for the pickup state
+and writes `DeliveryAssigned` atomically with the assignment.
 
 ## Service documentation
 
 - [Delivery Service](delivery_service/README.md)
-- [Location Service](location_service/README.md)
 - [Matching Service](matching_service/README.md)
-- [Mobile Auth Service](mobile_auth_service/README.md)
-- [Notification Service](notification_service/README.md)
 - [Outbox Service](outbox_service/README.md)
-- [WebSocket Gateway](websocket_gateway/README.md)
+- [Admin Auth and Driver Admin](admin_auth_service/README.md)

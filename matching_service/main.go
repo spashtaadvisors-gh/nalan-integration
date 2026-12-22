@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/segmentio/kafka-go"
 	"github.com/segmentio/kafka-go/sasl/scram"
 	"gorm.io/driver/postgres"
@@ -24,7 +23,6 @@ import (
 
 type settings struct {
 	databaseURL           string
-	redisURL              string
 	kafkaEndpoint         string
 	kafkaUsername         string
 	kafkaPassword         string
@@ -32,17 +30,18 @@ type settings struct {
 	listenAddress         string
 	serverCertificateFile string
 	serverKeyFile         string
-	locationKey           string
-	locationTimestampKey  string
-	availabilityKey       string
-	locationMaxAge        time.Duration
-	offerTTL              time.Duration
+	appEnvironment        string
+	adminURL              string
+	smtpHost              string
+	smtpPort              string
+	smtpUsername          string
+	smtpPassword          string
+	smtpFrom              string
 }
 
 func loadSettings() (settings, error) {
 	value := settings{
 		databaseURL:           os.Getenv("DATABASE_URL"),
-		redisURL:              envOrDefault("REDIS_URL", "redis://redis:6379/0"),
 		kafkaEndpoint:         envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
 		kafkaUsername:         os.Getenv("KAFKA_MATCHING_SERVICE_USERNAME"),
 		kafkaPassword:         os.Getenv("KAFKA_MATCHING_SERVICE_PASSWORD"),
@@ -50,11 +49,13 @@ func loadSettings() (settings, error) {
 		listenAddress:         envOrDefault("LISTEN_ADDR", ":8443"),
 		serverCertificateFile: "/run/secrets/tls-cert",
 		serverKeyFile:         "/run/secrets/tls-key",
-		locationKey:           envOrDefault("REDIS_PARTNER_GEO_KEY", "routerunner:partners:locations"),
-		locationTimestampKey:  envOrDefault("REDIS_PARTNER_LOCATION_TIMESTAMPS_KEY", "partner-location-updated-at"),
-		availabilityKey:       envOrDefault("REDIS_AVAILABLE_PARTNERS_KEY", "available-partners"),
-		locationMaxAge:        60 * time.Minute,
-		offerTTL:              5 * time.Minute,
+		appEnvironment:        envOrDefault("APP_ENV", "development"),
+		adminURL:              envOrDefault("ADMIN_URL", "http://localhost:8446/admin"),
+		smtpHost:              strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		smtpPort:              envOrDefault("SMTP_PORT", "587"),
+		smtpUsername:          os.Getenv("SMTP_USERNAME"),
+		smtpPassword:          os.Getenv("SMTP_PASSWORD"),
+		smtpFrom:              envOrDefault("SMTP_FROM", "no-reply@routerunner.local"),
 	}
 	for name, configured := range map[string]string{
 		"DATABASE_URL":                    value.databaseURL,
@@ -64,23 +65,6 @@ func loadSettings() (settings, error) {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
 		}
-	}
-	if raw := strings.TrimSpace(os.Getenv("PARTNER_LOCATION_MAX_AGE")); raw != "" {
-		duration, err := time.ParseDuration(raw)
-		if err != nil || duration <= 0 {
-			return settings{}, errors.New("PARTNER_LOCATION_MAX_AGE must be a positive duration")
-		}
-		value.locationMaxAge = duration
-	}
-	if raw := strings.TrimSpace(os.Getenv("OFFER_TTL")); raw != "" {
-		duration, err := time.ParseDuration(raw)
-		if err != nil || duration <= 0 {
-			return settings{}, errors.New("OFFER_TTL must be a positive duration")
-		}
-		value.offerTTL = duration
-	}
-	if _, err := redis.ParseURL(value.redisURL); err != nil {
-		return settings{}, fmt.Errorf("parse REDIS_URL: %w", err)
 	}
 	return value, nil
 }
@@ -217,16 +201,6 @@ func run(ctx context.Context) error {
 	}
 	defer sqlDatabase.Close()
 
-	redisOptions, err := redis.ParseURL(value.redisURL)
-	if err != nil {
-		return fmt.Errorf("parse REDIS_URL: %w", err)
-	}
-	redisClient := redis.NewClient(redisOptions)
-	defer redisClient.Close()
-	if err := redisClient.Ping(ctx).Err(); err != nil {
-		return fmt.Errorf("connect to Redis: %w", err)
-	}
-
 	deliveryReader, err := newKafkaReader(value, deliveryEventsTopic, "delivery-matching")
 	if err != nil {
 		return err
@@ -251,8 +225,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	service := matchingService{
-		db: database, redis: redisClient, retryStateWriter: retryStateWriter, config: value,
+		db: database, retryStateWriter: retryStateWriter, config: value,
 		retryStateMu: &sync.Mutex{},
+		notifier:     newAssignmentNotifier(database, value),
 	}
 	server := &http.Server{
 		Addr:              value.listenAddress,

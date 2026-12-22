@@ -59,8 +59,7 @@ func TestKafkaPublisherRoutesDeliveryRequestedToDeliveryEvents(t *testing.T) {
 
 func TestKafkaPublisherRoutesDeliveryLifecycleEventsToDeliveryEvents(t *testing.T) {
 	for _, eventType := range []string{
-		"OfferSentToPartner", "OfferAcceptedByPartner", "OfferRejectedByPartner",
-		"OfferExpired", "DeliveryAssigned", "PartnerArrivedAtPickup", "ItemPickedUp",
+		"DeliveryAssigned", "PartnerArrivedAtPickup", "ItemPickedUp",
 		"PartnerArrivedAtDropoff", "ItemDelivered", "DeliveryCancelled", "DeliveryFailed",
 	} {
 		t.Run(eventType, func(t *testing.T) {
