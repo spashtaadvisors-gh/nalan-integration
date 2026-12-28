@@ -61,7 +61,7 @@ paths:
       tags: [admin-deliveries]
       responses:
         "200":
-          description: Deliveries assigned to the authenticated driver
+          description: Active and delivered deliveries assigned to the authenticated driver
           content:
             application/json:
               schema:
@@ -177,14 +177,16 @@ components:
       type: object
       properties:
         deliveryId: { type: string, format: uuid }
-        status: { type: string, enum: [ASSIGNED, PICKED_UP] }
+        status: { type: string, enum: [ASSIGNED, PICKED_UP, DELIVERED] }
+        customerName: { type: string }
         pickupAddress: { type: string }
         dropoffAddress: { type: string }
+        orderDate: { type: [string, "null"], format: date-time }
         requestedAt: { type: [string, "null"], format: date-time }
         assignedAt: { type: [string, "null"], format: date-time }
         pickedUpAt: { type: [string, "null"], format: date-time }
         deliveredAt: { type: [string, "null"], format: date-time }
-      required: [deliveryId, status, pickupAddress, dropoffAddress]
+      required: [deliveryId, status, customerName, pickupAddress, dropoffAddress]
     DeliveryInput:
       type: object
       properties: { pickupAddress: { type: string }, pickupLat: { type: number }, pickupLng: { type: number }, dropoffAddress: { type: string }, dropoffLat: { type: number }, dropoffLng: { type: number }, description: { type: string }, price: { type: number }, weightKg: { type: [number, "null"] }, notes: { type: [string, "null"] } }
