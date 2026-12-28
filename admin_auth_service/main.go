@@ -135,27 +135,32 @@ type delivery struct {
 func (delivery) TableName() string { return "deliveries" }
 
 type deliveryListRecord struct {
-	DeliveryID    uuid.UUID  `gorm:"column:delivery_id;type:uuid"`
-	Status        string     `gorm:"column:status"`
-	PickupLine1   *string    `gorm:"column:pickup_line1"`
-	PickupCity    *string    `gorm:"column:pickup_city"`
-	PickupState   *string    `gorm:"column:pickup_state"`
-	PickupPostal  *string    `gorm:"column:pickup_postal_code"`
-	DropoffLine1  *string    `gorm:"column:dropoff_line1"`
-	DropoffCity   *string    `gorm:"column:dropoff_city"`
-	DropoffState  *string    `gorm:"column:dropoff_state"`
-	DropoffPostal *string    `gorm:"column:dropoff_postal_code"`
-	RequestedAt   *time.Time `gorm:"column:requested_at"`
-	AssignedAt    *time.Time `gorm:"column:assigned_at"`
-	PickedUpAt    *time.Time `gorm:"column:picked_up_at"`
-	DeliveredAt   *time.Time `gorm:"column:delivered_at"`
+	DeliveryID     uuid.UUID  `gorm:"column:delivery_id;type:uuid"`
+	Status         string     `gorm:"column:status"`
+	CustomerName   *string    `gorm:"column:customer_name"`
+	PickupLine1    *string    `gorm:"column:pickup_line1"`
+	PickupCity     *string    `gorm:"column:pickup_city"`
+	PickupState    *string    `gorm:"column:pickup_state"`
+	PickupPostal   *string    `gorm:"column:pickup_postal_code"`
+	DropoffLine1   *string    `gorm:"column:dropoff_line1"`
+	DropoffLine2   *string    `gorm:"column:dropoff_line2"`
+	DropoffCity    *string    `gorm:"column:dropoff_city"`
+	DropoffState   *string    `gorm:"column:dropoff_state"`
+	DropoffPostal  *string    `gorm:"column:dropoff_postal_code"`
+	DropoffCountry *string    `gorm:"column:dropoff_country"`
+	RequestedAt    *time.Time `gorm:"column:requested_at"`
+	AssignedAt     *time.Time `gorm:"column:assigned_at"`
+	PickedUpAt     *time.Time `gorm:"column:picked_up_at"`
+	DeliveredAt    *time.Time `gorm:"column:delivered_at"`
 }
 
 type deliverySummary struct {
 	DeliveryID     uuid.UUID  `json:"deliveryId"`
 	Status         string     `json:"status"`
+	CustomerName   string     `json:"customerName"`
 	PickupAddress  string     `json:"pickupAddress"`
 	DropoffAddress string     `json:"dropoffAddress"`
+	OrderDate      *time.Time `json:"orderDate,omitempty"`
 	RequestedAt    *time.Time `json:"requestedAt,omitempty"`
 	AssignedAt     *time.Time `json:"assignedAt,omitempty"`
 	PickedUpAt     *time.Time `json:"pickedUpAt,omitempty"`
@@ -537,18 +542,21 @@ func (service api) listDeliveries(c *gin.Context) {
 	err = service.db.WithContext(c.Request.Context()).
 		Table("deliveries").
 		Select(`deliveries.delivery_id, deliveries.status,
+			outbox_events.payload #>> '{dropoff,contactName}' AS customer_name,
 			outbox_events.payload #>> '{pickup,address,line1}' AS pickup_line1,
 			outbox_events.payload #>> '{pickup,address,city}' AS pickup_city,
 			outbox_events.payload #>> '{pickup,address,state}' AS pickup_state,
 			outbox_events.payload #>> '{pickup,address,postalCode}' AS pickup_postal_code,
-			deliveries.dropoff_line1, deliveries.dropoff_city, deliveries.dropoff_state,
-			deliveries.dropoff_postal_code, deliveries.requested_at, deliveries.assigned_at,
+			deliveries.dropoff_line1, deliveries.dropoff_line2, deliveries.dropoff_city,
+			deliveries.dropoff_state, deliveries.dropoff_postal_code, deliveries.dropoff_country,
+			deliveries.requested_at, deliveries.assigned_at,
 			deliveries.picked_up_at, deliveries.delivered_at`).
 		Joins(`LEFT JOIN outbox_events ON outbox_events.aggregate_id = deliveries.delivery_id
 			AND outbox_events.aggregate_type = 'delivery'
 			AND outbox_events.event_type = 'DeliveryRequested'`).
 		Where("deliveries.driver_id = ?", partnerID).
-		Where("deliveries.status IN ?", []string{"ASSIGNED", "PICKED_UP"}).
+		Where("deliveries.status IN ?", []string{"ASSIGNED", "PICKED_UP", "DELIVERED"}).
+		Order("CASE WHEN deliveries.status = 'DELIVERED' THEN deliveries.delivered_at END DESC").
 		Order("deliveries.assigned_at DESC").
 		Order("deliveries.requested_at DESC").
 		Find(&records).Error
@@ -559,22 +567,32 @@ func (service api) listDeliveries(c *gin.Context) {
 	deliveries := make([]deliverySummary, 0, len(records))
 	for _, record := range records {
 		deliveries = append(deliveries, deliverySummary{
-			DeliveryID:     record.DeliveryID,
-			Status:         record.Status,
-			PickupAddress:  formatAddress(record.PickupLine1, record.PickupCity, record.PickupState, record.PickupPostal),
-			DropoffAddress: formatAddress(record.DropoffLine1, record.DropoffCity, record.DropoffState, record.DropoffPostal),
-			RequestedAt:    record.RequestedAt,
-			AssignedAt:     record.AssignedAt,
-			PickedUpAt:     record.PickedUpAt,
-			DeliveredAt:    record.DeliveredAt,
+			DeliveryID:    record.DeliveryID,
+			Status:        record.Status,
+			CustomerName:  stringValue(record.CustomerName),
+			PickupAddress: formatAddress(record.PickupLine1, record.PickupCity, record.PickupState, record.PickupPostal),
+			DropoffAddress: formatAddress(record.DropoffLine1, record.DropoffLine2, record.DropoffCity,
+				record.DropoffState, record.DropoffPostal, record.DropoffCountry),
+			OrderDate:   record.RequestedAt,
+			RequestedAt: record.RequestedAt,
+			AssignedAt:  record.AssignedAt,
+			PickedUpAt:  record.PickedUpAt,
+			DeliveredAt: record.DeliveredAt,
 		})
 	}
 	c.JSON(http.StatusOK, deliveries)
 }
 
-func formatAddress(line1, city, state, postal *string) string {
-	parts := make([]string, 0, 4)
-	for _, part := range []*string{line1, city, state, postal} {
+func stringValue(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return strings.TrimSpace(*value)
+}
+
+func formatAddress(addressParts ...*string) string {
+	parts := make([]string, 0, len(addressParts))
+	for _, part := range addressParts {
 		if part != nil && strings.TrimSpace(*part) != "" {
 			parts = append(parts, strings.TrimSpace(*part))
 		}

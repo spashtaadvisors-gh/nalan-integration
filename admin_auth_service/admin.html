@@ -10,7 +10,7 @@
       color-scheme: light;
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       color: #17243b;
-      background: #f3f6fb;
+      background: #e9eef6;
       font-synthesis: none;
       text-rendering: optimizeLegibility;
       -webkit-font-smoothing: antialiased;
@@ -53,17 +53,41 @@
     .form-button { width: 100%; margin-top: 22px; }
     .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
     .section-heading h2 { margin: 0; color: var(--navy); font-size: 21px; letter-spacing: -.5px; }
+    .delivery-tabs { display: flex; gap: 4px; margin: 8px 0 20px; border-bottom: 1px solid #cbd5e1; overflow-x: auto; overflow-y: hidden; }
+    .delivery-tab { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: 0 0 auto; min-height: 46px; margin-bottom: -1px; padding: 9px 16px; border: 1px solid transparent; border-bottom: 1px solid #cbd5e1; border-radius: 9px 9px 0 0; color: #58677e; background: #eef2f8; font-size: 14px; font-weight: 700; transition: background .15s ease, color .15s ease, border-color .15s ease; }
+    .delivery-tab:hover { color: #1d4ed8; background: #f7f9fd; }
+    .delivery-tab[aria-selected="true"] { z-index: 1; border: 1px solid #cbd5e1; border-bottom-color: #fff; color: #1d4ed8; background: #fff; }
+    .tab-count { min-width: 22px; padding: 2px 6px; border-radius: 999px; color: inherit; background: #ffffffb8; font-size: 12px; text-align: center; }
     #deliveries { display: grid; gap: 14px; }
     .delivery { padding: 21px 23px; }
     .delivery-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-    .status { display: inline-flex; align-items: center; gap: 7px; color: #185c43; font-size: 12px; font-weight: 750; letter-spacing: .45px; text-transform: uppercase; }
-    .status::before { width: 8px; height: 8px; border-radius: 50%; background: #28a477; content: ""; }
+    .delivery-summary { display: block; width: 100%; min-height: 0; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; }
+    .delivery-summary:hover .delivery-id { color: #1d4ed8; }
+    .status { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .45px; text-transform: uppercase; }
+    .status-pending { color: #fff; background: #800000; }
+    .status-picked-up { color: #483600; background: #f2c94c; }
+    .status-delivered { color: #fff; background: #21834a; }
     .delivery-id { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
     .route { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
     .route-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11px; font-weight: 750; letter-spacing: .8px; text-transform: uppercase; }
     .route-address { color: #25344d; font-size: 14px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
     .actions { display: flex; justify-content: flex-end; margin-top: 19px; padding-top: 16px; border-top: 1px solid #edf0f5; }
     .empty-state, .loading-state { padding: 35px 20px; border: 1px dashed #d2dbe8; border-radius: 13px; color: var(--muted); text-align: center; line-height: 1.55; }
+    .delivery-dialog { width: min(520px, calc(100vw - 32px)); max-width: none; max-height: min(85vh, 720px); padding: 0; overflow: auto; border: 1px solid #d5deea; border-radius: 16px; color: #17243b; background: white; box-shadow: 0 24px 70px #10203b40; }
+    .delivery-dialog::backdrop { background: #101d3680; backdrop-filter: blur(3px); }
+    .dialog-content { padding: 24px; }
+    .dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 22px; }
+    .dialog-header h2 { margin: 0; color: var(--navy); font-size: 22px; letter-spacing: -.5px; }
+    .dialog-close { display: grid; flex: 0 0 40px; place-items: center; width: 40px; min-height: 40px; padding: 0; border: 1px solid var(--line); border-radius: 10px; color: #52617a; background: white; font-size: 22px; line-height: 1; }
+    .dialog-close:hover { background: #f3f6fb; }
+    .dialog-fields { display: grid; gap: 18px; }
+    .dialog-field { padding-bottom: 16px; border-bottom: 1px solid #edf0f5; }
+    .dialog-field:last-child { padding-bottom: 0; border-bottom: 0; }
+    .dialog-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11px; font-weight: 750; letter-spacing: .8px; text-transform: uppercase; }
+    .dialog-value { color: #25344d; font-size: 15px; font-weight: 600; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
+    .pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+    .pagination button { min-height: 40px; }
+    .page-indicator { color: var(--muted); font-size: 13px; text-align: center; }
     .error { min-height: 20px; margin: 12px 0 0; color: #b4233c; font-size: 14px; }
     [hidden] { display: none !important; }
     @media (max-width: 600px) {
@@ -84,6 +108,9 @@
       .actions { display: grid; }
       .actions button { width: 100%; }
       .section-heading .secondary { flex-shrink: 0; }
+      .pagination { gap: 8px; }
+      .pagination button { padding: 8px 11px; }
+      .page-indicator { font-size: 12px; }
     }
   </style>
 </head>
@@ -124,13 +151,53 @@
     <section id="deliveries-section" class="panel" hidden>
       <div class="section-heading">
         <div>
-          <h2>Your deliveries</h2>
-          <p class="subtitle">Review pickup and drop-off details below.</p>
+          <h2>Delivery requests</h2>
+          <p class="subtitle">Track active requests and review completed deliveries.</p>
         </div>
         <button id="refresh" class="secondary" type="button">Refresh</button>
       </div>
-      <div id="deliveries" aria-live="polite"></div>
+      <div class="delivery-tabs" role="tablist" aria-label="Delivery requests">
+        <button id="pending-tab" class="delivery-tab" type="button" role="tab"
+          aria-controls="deliveries" aria-selected="true" data-tab="pending">
+          Pending <span id="pending-count" class="tab-count">0</span>
+        </button>
+        <button id="history-tab" class="delivery-tab" type="button" role="tab"
+          aria-controls="deliveries" aria-selected="false" data-tab="history">
+          Delivery History <span id="history-count" class="tab-count">0</span>
+        </button>
+      </div>
+      <div id="deliveries" role="tabpanel" aria-live="polite" aria-labelledby="pending-tab"></div>
+      <nav id="pagination" class="pagination" aria-label="Delivery pages" hidden>
+        <button id="previous-page" class="secondary" type="button">Previous</button>
+        <span id="page-indicator" class="page-indicator" aria-live="polite"></span>
+        <button id="next-page" class="secondary" type="button">Next</button>
+      </nav>
     </section>
+    <dialog id="delivery-dialog" class="delivery-dialog" aria-labelledby="dialog-title">
+      <div class="dialog-content">
+        <div class="dialog-header">
+          <div>
+            <h2 id="dialog-title">Delivery details</h2>
+            <p id="dialog-delivery-id" class="subtitle"></p>
+          </div>
+          <button id="dialog-close" class="dialog-close" type="button" aria-label="Close dialog">&times;</button>
+        </div>
+        <div class="dialog-fields">
+          <div class="dialog-field">
+            <span class="dialog-label">Customer name</span>
+            <div id="dialog-customer-name" class="dialog-value"></div>
+          </div>
+          <div class="dialog-field">
+            <span class="dialog-label">Order date</span>
+            <div id="dialog-order-date" class="dialog-value"></div>
+          </div>
+          <div class="dialog-field">
+            <span class="dialog-label">Delivery address</span>
+            <div id="dialog-delivery-address" class="dialog-value"></div>
+          </div>
+        </div>
+      </div>
+    </dialog>
   </main>
   <script>
     const tokenKey = 'routerunner_admin_token';
@@ -142,10 +209,27 @@
     const login = document.querySelector('#login');
     const section = document.querySelector('#deliveries-section');
     const deliveries = document.querySelector('#deliveries');
+    const pendingTab = document.querySelector('#pending-tab');
+    const historyTab = document.querySelector('#history-tab');
+    const pendingCount = document.querySelector('#pending-count');
+    const historyCount = document.querySelector('#history-count');
+    const pagination = document.querySelector('#pagination');
+    const previousPageButton = document.querySelector('#previous-page');
+    const nextPageButton = document.querySelector('#next-page');
+    const pageIndicator = document.querySelector('#page-indicator');
+    const deliveryDialog = document.querySelector('#delivery-dialog');
+    const dialogDeliveryID = document.querySelector('#dialog-delivery-id');
+    const dialogCustomerName = document.querySelector('#dialog-customer-name');
+    const dialogOrderDate = document.querySelector('#dialog-order-date');
+    const dialogDeliveryAddress = document.querySelector('#dialog-delivery-address');
     const partnerBlock = document.querySelector('#partner-block');
     const partnerName = document.querySelector('#partner-name');
     const requestCodeButton = document.querySelector('#request-code');
     const verifyCodeButton = document.querySelector('#verify-code');
+    const pageSize = 10;
+    let activeTab = 'pending';
+    const currentPage = {pending: 1, history: 1};
+    let deliveryItems = [];
     const params = new URLSearchParams(location.search);
     emailInput.value = params.get('email') || '';
 
@@ -246,6 +330,7 @@
       deliveries.setAttribute('aria-busy', 'true');
       try {
         await api('/api/admin/deliveries/' + encodeURIComponent(id) + '/' + actionName, {method: 'POST', body: '{}'});
+        if (actionName === 'delivered') setActiveTab('history');
         await loadDeliveries();
       } catch (error) {
         deliveries.textContent = error.message;
@@ -259,54 +344,8 @@
       try {
         const profile = await api('/api/admin/profile');
         partnerName.textContent = profile.name;
-        const items = await api('/api/admin/deliveries');
-        deliveries.textContent = '';
-        if (!items.length) {
-          const empty = document.createElement('div');
-          empty.className = 'empty-state';
-          empty.textContent = 'There are no active assigned deliveries right now.';
-          deliveries.appendChild(empty);
-          return;
-        }
-        for (const item of items) {
-          const card = document.createElement('article');
-          card.className = 'card delivery';
-          const top = document.createElement('div');
-          top.className = 'delivery-top';
-          const status = document.createElement('span');
-          status.className = 'status';
-          status.textContent = item.status.replaceAll('_', ' ');
-          const id = document.createElement('span');
-          id.className = 'delivery-id';
-          id.textContent = 'Delivery ' + item.deliveryId;
-          top.append(status, id);
-
-          const route = document.createElement('div');
-          route.className = 'route';
-          route.appendChild(createAddress('Pickup', item.pickupAddress));
-          route.appendChild(createAddress('Drop-off', item.dropoffAddress));
-          card.append(top, route);
-
-          const actions = document.createElement('div');
-          actions.className = 'actions';
-          if (item.status === 'ASSIGNED') {
-            const picked = document.createElement('button');
-            picked.className = 'primary';
-            picked.type = 'button';
-            picked.textContent = 'Mark picked up';
-            picked.addEventListener('click', () => action(item.deliveryId, 'picked-up'));
-            actions.appendChild(picked);
-          } else if (item.status === 'PICKED_UP') {
-            const delivered = document.createElement('button');
-            delivered.className = 'primary';
-            delivered.type = 'button';
-            delivered.textContent = 'Mark delivered';
-            delivered.addEventListener('click', () => action(item.deliveryId, 'delivered'));
-            actions.appendChild(delivered);
-          }
-          if (actions.childElementCount) card.appendChild(actions);
-          deliveries.appendChild(card);
-        }
+        deliveryItems = await api('/api/admin/deliveries');
+        renderDeliveries();
       } catch (error) {
         if (error.message.includes('session')) {
           localStorage.removeItem(tokenKey);
@@ -327,6 +366,110 @@
       }
     }
 
+    function renderDeliveries() {
+      const pendingItems = deliveryItems.filter((item) => item.status === 'ASSIGNED' || item.status === 'PICKED_UP');
+      const historyItems = deliveryItems.filter((item) => item.status === 'DELIVERED');
+      pendingCount.textContent = String(pendingItems.length);
+      historyCount.textContent = String(historyItems.length);
+      const tabItems = activeTab === 'history' ? historyItems : pendingItems;
+      const pageCount = Math.max(1, Math.ceil(tabItems.length / pageSize));
+      currentPage[activeTab] = Math.min(currentPage[activeTab], pageCount);
+      const page = currentPage[activeTab];
+      const startIndex = (page - 1) * pageSize;
+      const visibleItems = tabItems.slice(startIndex, startIndex + pageSize);
+      pagination.hidden = tabItems.length <= pageSize;
+      previousPageButton.disabled = page <= 1;
+      nextPageButton.disabled = page >= pageCount;
+      pageIndicator.textContent = `Page ${page} of ${pageCount} | Showing ${startIndex + 1}-${Math.min(startIndex + pageSize, tabItems.length)} of ${tabItems.length}`;
+      deliveries.setAttribute('aria-labelledby', activeTab === 'history' ? 'history-tab' : 'pending-tab');
+      deliveries.replaceChildren();
+      if (!visibleItems.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.textContent = activeTab === 'history'
+          ? 'Completed deliveries will appear here.'
+          : 'There are no pending delivery requests right now.';
+        deliveries.appendChild(empty);
+        return;
+      }
+      for (const item of visibleItems) {
+        const card = document.createElement('article');
+        card.className = 'card delivery';
+        const top = document.createElement('div');
+        top.className = 'delivery-top';
+        const status = document.createElement('span');
+        const statusLabels = {
+          ASSIGNED: {label: 'Pending', className: 'status-pending'},
+          PICKED_UP: {label: 'Picked Up', className: 'status-picked-up'},
+          DELIVERED: {label: 'Delivered', className: 'status-delivered'}
+        };
+        const state = statusLabels[item.status] || {label: item.status.replaceAll('_', ' '), className: ''};
+        status.className = 'status ' + state.className;
+        status.textContent = state.label;
+        const id = document.createElement('span');
+        id.className = 'delivery-id';
+        id.textContent = 'Delivery ' + item.deliveryId;
+        top.append(status, id);
+
+        const route = document.createElement('div');
+        route.className = 'route';
+        route.appendChild(createAddress('Pickup', item.pickupAddress));
+        route.appendChild(createAddress('Drop-off', item.dropoffAddress));
+        const summary = document.createElement('button');
+        summary.className = 'delivery-summary';
+        summary.type = 'button';
+        summary.setAttribute('aria-label', 'View details for delivery ' + item.deliveryId);
+        summary.append(top, route);
+        summary.addEventListener('click', () => openDeliveryDialog(item));
+        card.appendChild(summary);
+
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        if (item.status === 'ASSIGNED') {
+          const picked = document.createElement('button');
+          picked.className = 'primary';
+          picked.type = 'button';
+          picked.textContent = 'Mark picked up';
+          picked.addEventListener('click', () => action(item.deliveryId, 'picked-up'));
+          actions.appendChild(picked);
+        } else if (item.status === 'PICKED_UP') {
+          const delivered = document.createElement('button');
+          delivered.className = 'primary';
+          delivered.type = 'button';
+          delivered.textContent = 'Mark delivered';
+          delivered.addEventListener('click', () => action(item.deliveryId, 'delivered'));
+          actions.appendChild(delivered);
+        }
+        if (actions.childElementCount) card.appendChild(actions);
+        deliveries.appendChild(card);
+      }
+    }
+
+    function openDeliveryDialog(item) {
+      dialogDeliveryID.textContent = 'Delivery ' + item.deliveryId;
+      dialogCustomerName.textContent = item.customerName || 'Not provided';
+      dialogOrderDate.textContent = item.orderDate
+        ? new Date(item.orderDate).toLocaleString()
+        : 'Not available';
+      dialogDeliveryAddress.textContent = item.dropoffAddress || 'Address unavailable';
+      deliveryDialog.showModal();
+    }
+
+    function setActiveTab(tab) {
+      activeTab = tab;
+      pendingTab.setAttribute('aria-selected', String(tab === 'pending'));
+      historyTab.setAttribute('aria-selected', String(tab === 'history'));
+      renderDeliveries();
+    }
+
+    previousPageButton.addEventListener('click', () => {
+      currentPage[activeTab] -= 1;
+      renderDeliveries();
+    });
+    nextPageButton.addEventListener('click', () => {
+      currentPage[activeTab] += 1;
+      renderDeliveries();
+    });
     function createAddress(label, address) {
       const wrapper = document.createElement('div');
       const heading = document.createElement('span');
@@ -339,6 +482,16 @@
       return wrapper;
     }
 
+    pendingTab.addEventListener('click', () => setActiveTab('pending'));
+    historyTab.addEventListener('click', () => setActiveTab('history'));
+    document.querySelector('#dialog-close').addEventListener('click', () => deliveryDialog.close());
+    deliveryDialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      deliveryDialog.close();
+    });
+    deliveryDialog.addEventListener('click', (event) => {
+      if (event.target === deliveryDialog) deliveryDialog.close();
+    });
     document.querySelector('#refresh').addEventListener('click', loadDeliveries);
     if (localStorage.getItem(tokenKey)) {
       login.hidden = true;

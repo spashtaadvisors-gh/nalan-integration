@@ -9,11 +9,15 @@ authentication plus bearer-session APIs.
    Admin webpage link.
 2. The driver opens `/admin`, requests a one-time email code, verifies it, and
    receives a bearer session that expires after 24 hours.
-3. The webpage displays the authenticated partner's name and lists only
-   deliveries assigned to that partner in `ASSIGNED` or `PICKED_UP` state.
-4. The driver moves a delivery through `ASSIGNED` -> `PICKED_UP` ->
-   `DELIVERED`. The service forwards each milestone to Delivery Service over
-   mTLS and includes the authenticated partner identity.
+3. The webpage displays the authenticated partner's name, active requests in
+   the **Pending** tab, and completed requests in **Delivery History**. State
+   badges show pending in maroon, picked up in yellow, and delivered in green.
+   Selecting a delivery opens its customer name, order date, and delivery
+   address.
+4. The driver moves a delivery through `ASSIGNED` (shown as Pending) ->
+   `PICKED_UP` -> `DELIVERED`. Completed deliveries appear in Delivery History.
+   The service forwards milestones to Delivery Service over mTLS and includes
+   the authenticated partner identity.
 
 ## API
 
