@@ -31,6 +31,30 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/AdminAuthVerifyResult" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /admin/auth/request-code:
+    post:
+      operationId: requestAdminAuthCode
+      security: []
+      tags: [admin-auth]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminAuthCodeRequest" }
+      responses:
+        "202":
+          description: A sign-in code was requested, if the email belongs to a delivery partner
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminAuthCodeRequestResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /admin/auth/logout:
+    post:
+      operationId: logoutAdminSession
+      tags: [admin-auth]
+      responses:
+        "204": { description: Admin session revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
   /admin/deliveries:
     get:
       operationId: listAdminDeliveries
@@ -43,6 +67,16 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/AdminDelivery" }
+  /admin/profile:
+    get:
+      operationId: getAdminProfile
+      tags: [admin-auth]
+      responses:
+        "200":
+          description: Profile of the authenticated delivery partner
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminPartnerProfile" }
   /admin/deliveries/{delivery_id}/picked-up:
     post:
       operationId: markAdminDeliveryPickedUp
@@ -118,12 +152,27 @@ components:
         email: { type: string, format: email }
         code: { type: string, pattern: '^\d{6}$' }
       required: [email, code]
+    AdminAuthCodeRequest:
+      type: object
+      properties:
+        email: { type: string, format: email }
+      required: [email]
+    AdminAuthCodeRequestResult:
+      type: object
+      properties:
+        message: { type: string }
+      required: [message]
     AdminAuthVerifyResult:
       type: object
       properties:
         token: { type: string }
         expiresInSeconds: { type: integer }
       required: [token, expiresInSeconds]
+    AdminPartnerProfile:
+      type: object
+      properties:
+        name: { type: string }
+      required: [name]
     AdminDelivery:
       type: object
       properties:
