@@ -3,46 +3,149 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RouteRunner Driver Admin</title>
+  <meta name="theme-color" content="#101d36">
+  <title>RouteRunner | Delivery partner</title>
   <style>
-    :root { font-family: system-ui, sans-serif; color: #172033; background: #f4f6fa; }
-    body { margin: 0; }
-    main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
-    .card { background: white; border-radius: 10px; padding: 20px; margin-bottom: 16px; box-shadow: 0 2px 12px #17203312; }
-    input, button { font: inherit; }
-    input { width: 100%; box-sizing: border-box; padding: 10px; margin: 8px 0; border: 1px solid #ccd3df; border-radius: 6px; }
-    button { padding: 9px 14px; border: 0; border-radius: 6px; background: #2457d6; color: white; cursor: pointer; }
-    button:disabled { opacity: .55; cursor: not-allowed; }
-    .delivery { border-left: 5px solid #2457d6; }
-    .meta { color: #5c6678; font-size: 14px; }
-    .error { color: #a10f2c; }
-    .actions { display: flex; gap: 8px; margin-top: 12px; }
+    :root {
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #17243b;
+      background: #f3f6fb;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      -webkit-font-smoothing: antialiased;
+      --navy: #101d36;
+      --blue: #255be8;
+      --muted: #64728a;
+      --line: #e4e9f1;
+    }
+    * { box-sizing: border-box; }
+    body { min-width: 320px; min-height: 100vh; margin: 0; }
+    button, input { font: inherit; }
+    button { min-height: 44px; cursor: pointer; touch-action: manipulation; }
+    button:focus-visible, input:focus-visible { outline: 3px solid #8eafff; outline-offset: 2px; }
+    .topbar { background: var(--navy); color: white; }
+    .topbar-inner { width: min(1120px, 100%); min-height: 76px; margin: auto; padding: 14px 28px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+    .brand { display: flex; align-items: center; gap: 12px; font-size: 17px; font-weight: 750; letter-spacing: -.3px; }
+    .brand-mark { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 12px; color: white; background: linear-gradient(145deg, #4a80ff, #2253d3); font-size: 18px; }
+    .partner-block { display: flex; align-items: center; gap: 18px; }
+    .partner-info { text-align: right; }
+    .partner-label { display: block; margin-bottom: 3px; color: #b6c4df; font-size: 11px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
+    #partner-name { font-size: 15px; font-weight: 650; }
+    .logout-button { min-height: 38px; padding: 7px 12px; border: 1px solid #52617a; border-radius: 8px; color: white; background: transparent; font-size: 13px; font-weight: 650; }
+    .logout-button:hover { background: #ffffff14; }
+    main { width: min(960px, 100%); margin: 0 auto; padding: 44px 24px 60px; }
+    .intro { margin-bottom: 25px; }
+    h1 { margin: 0; color: var(--navy); font-size: clamp(26px, 4vw, 34px); letter-spacing: -1.1px; }
+    .subtitle { margin: 8px 0 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
+    .panel, .delivery { border: 1px solid var(--line); border-radius: 16px; background: white; box-shadow: 0 8px 28px #172b4d0a; }
+    .panel { padding: 28px; }
+    .login-panel { max-width: 480px; }
+    .panel h2 { margin: 0 0 7px; color: var(--navy); font-size: 20px; letter-spacing: -.4px; }
+    .field { display: block; margin-top: 18px; color: #33425c; font-size: 14px; font-weight: 650; }
+    input { width: 100%; min-height: 48px; margin-top: 7px; padding: 11px 13px; border: 1px solid #cfd7e4; border-radius: 9px; background: #fff; color: #17243b; }
+    input::placeholder { color: #9aa6b8; }
+    .primary, .secondary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 16px; border: 0; border-radius: 9px; font-size: 14px; font-weight: 700; transition: background .15s ease, transform .15s ease; }
+    .primary { color: white; background: var(--blue); box-shadow: 0 3px 8px #255be82b; }
+    .primary:hover { background: #174bd0; }
+    .secondary { color: #31415b; background: #edf2f8; }
+    .secondary:hover { background: #e2eaf5; }
+    .form-button { width: 100%; margin-top: 22px; }
+    .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+    .section-heading h2 { margin: 0; color: var(--navy); font-size: 21px; letter-spacing: -.5px; }
+    #deliveries { display: grid; gap: 14px; }
+    .delivery { padding: 21px 23px; }
+    .delivery-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .status { display: inline-flex; align-items: center; gap: 7px; color: #185c43; font-size: 12px; font-weight: 750; letter-spacing: .45px; text-transform: uppercase; }
+    .status::before { width: 8px; height: 8px; border-radius: 50%; background: #28a477; content: ""; }
+    .delivery-id { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .route { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    .route-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 11px; font-weight: 750; letter-spacing: .8px; text-transform: uppercase; }
+    .route-address { color: #25344d; font-size: 14px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+    .actions { display: flex; justify-content: flex-end; margin-top: 19px; padding-top: 16px; border-top: 1px solid #edf0f5; }
+    .empty-state, .loading-state { padding: 35px 20px; border: 1px dashed #d2dbe8; border-radius: 13px; color: var(--muted); text-align: center; line-height: 1.55; }
+    .error { min-height: 20px; margin: 12px 0 0; color: #b4233c; font-size: 14px; }
+    [hidden] { display: none !important; }
+    @media (max-width: 600px) {
+      .topbar-inner { min-height: 68px; padding: 12px 18px; gap: 12px; }
+      .brand { gap: 9px; font-size: 15px; }
+      .brand-mark { width: 34px; height: 34px; }
+      #partner-name { max-width: 42vw; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .partner-block { gap: 9px; }
+      .partner-label { font-size: 9px; }
+      .logout-button { min-height: 40px; padding: 7px 9px; font-size: 12px; }
+      main { padding: 30px 16px 40px; }
+      .intro { margin-bottom: 20px; }
+      .panel { padding: 21px 18px; border-radius: 13px; }
+      .section-heading { align-items: flex-start; }
+      .delivery { padding: 18px 16px; border-radius: 13px; }
+      .route { grid-template-columns: 1fr; gap: 14px; }
+      .delivery-top { align-items: flex-start; flex-direction: column; gap: 7px; }
+      .actions { display: grid; }
+      .actions button { width: 100%; }
+      .section-heading .secondary { flex-shrink: 0; }
+    }
   </style>
 </head>
 <body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">R</span><span>RouteRunner</span></div>
+      <div class="partner-block" id="partner-block" hidden>
+        <div class="partner-info">
+          <span class="partner-label">Delivery partner</span>
+          <span id="partner-name"></span>
+        </div>
+        <button id="logout" class="logout-button" type="button">Log out</button>
+      </div>
+    </div>
+  </header>
   <main>
-    <h1>RouteRunner Driver Admin</h1>
-    <section id="login" class="card">
-      <h2>Sign in</h2>
-      <label>Email <input id="email" type="email" autocomplete="email"></label>
-      <label>Six-digit code <input id="code" inputmode="numeric" maxlength="6" pattern="[0-9]{6}"></label>
-      <button id="sign-in">Sign in</button>
-      <p id="auth-error" class="error"></p>
+    <div class="intro">
+      <h1>Delivery dashboard</h1>
+      <p class="subtitle">Manage your assigned deliveries and keep each order up to date.</p>
+    </div>
+    <section id="login" class="panel login-panel">
+      <h2>Sign in to your account</h2>
+      <p class="subtitle">Enter your partner email and we’ll send you a one-time sign-in code.</p>
+      <form id="sign-in-form">
+        <label class="field" for="email">Email address
+          <input id="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+        </label>
+        <button id="request-code" class="primary form-button" type="button">Send sign-in code</button>
+        <label id="code-field" class="field" for="code" hidden>Six-digit code
+          <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000">
+        </label>
+        <button id="verify-code" class="primary form-button" type="submit" hidden>Sign in</button>
+      </form>
+      <p id="login-message" class="subtitle" role="status" aria-live="polite"></p>
+      <p id="auth-error" class="error" role="alert"></p>
     </section>
-    <section id="deliveries-section" class="card" hidden>
-      <h2>Your deliveries</h2>
-      <button id="refresh">Refresh</button>
-      <div id="deliveries"></div>
+    <section id="deliveries-section" class="panel" hidden>
+      <div class="section-heading">
+        <div>
+          <h2>Your deliveries</h2>
+          <p class="subtitle">Review pickup and drop-off details below.</p>
+        </div>
+        <button id="refresh" class="secondary" type="button">Refresh</button>
+      </div>
+      <div id="deliveries" aria-live="polite"></div>
     </section>
   </main>
   <script>
     const tokenKey = 'routerunner_admin_token';
     const emailInput = document.querySelector('#email');
     const codeInput = document.querySelector('#code');
+    const codeField = document.querySelector('#code-field');
     const authError = document.querySelector('#auth-error');
+    const loginMessage = document.querySelector('#login-message');
     const login = document.querySelector('#login');
     const section = document.querySelector('#deliveries-section');
     const deliveries = document.querySelector('#deliveries');
+    const partnerBlock = document.querySelector('#partner-block');
+    const partnerName = document.querySelector('#partner-name');
+    const requestCodeButton = document.querySelector('#request-code');
+    const verifyCodeButton = document.querySelector('#verify-code');
     const params = new URLSearchParams(location.search);
     emailInput.value = params.get('email') || '';
 
@@ -59,7 +162,45 @@
       return response.status === 204 ? null : response.json();
     }
 
-    document.querySelector('#sign-in').addEventListener('click', async () => {
+    let resendTimer;
+    requestCodeButton.addEventListener('click', async () => {
+      authError.textContent = '';
+      loginMessage.textContent = '';
+      if (!emailInput.reportValidity()) return;
+
+      requestCodeButton.disabled = true;
+      requestCodeButton.textContent = 'Sending code…';
+      try {
+        const result = await api('/api/admin/auth/request-code', {
+          method: 'POST',
+          body: JSON.stringify({email: emailInput.value})
+        });
+        codeField.hidden = false;
+        codeInput.required = true;
+        verifyCodeButton.hidden = false;
+        loginMessage.textContent = result.message + ' You can request another code in one minute.';
+        codeInput.focus();
+        let seconds = 60;
+        requestCodeButton.textContent = 'Resend in ' + seconds + 's';
+        resendTimer = window.setInterval(() => {
+          seconds -= 1;
+          if (seconds <= 0) {
+            window.clearInterval(resendTimer);
+            requestCodeButton.disabled = false;
+            requestCodeButton.textContent = 'Send another code';
+          } else {
+            requestCodeButton.textContent = 'Resend in ' + seconds + 's';
+          }
+        }, 1000);
+      } catch (error) {
+        authError.textContent = error.message;
+        requestCodeButton.disabled = false;
+        requestCodeButton.textContent = 'Send sign-in code';
+      }
+    });
+
+    document.querySelector('#sign-in-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
       authError.textContent = '';
       try {
         const result = await api('/api/admin/auth/verify', {
@@ -69,46 +210,101 @@
         localStorage.setItem(tokenKey, result.token);
         login.hidden = true;
         section.hidden = false;
+        partnerBlock.hidden = false;
         await loadDeliveries();
       } catch (error) {
         authError.textContent = error.message;
       }
     });
 
+    document.querySelector('#logout').addEventListener('click', async () => {
+      const logoutButton = document.querySelector('#logout');
+      logoutButton.disabled = true;
+      try {
+        await api('/api/admin/auth/logout', {method: 'POST', body: '{}'});
+        localStorage.removeItem(tokenKey);
+        window.clearInterval(resendTimer);
+        partnerBlock.hidden = true;
+        section.hidden = true;
+        login.hidden = false;
+        codeField.hidden = true;
+        codeInput.required = false;
+        codeInput.value = '';
+        verifyCodeButton.hidden = true;
+        requestCodeButton.disabled = false;
+        requestCodeButton.textContent = 'Send sign-in code';
+        authError.textContent = '';
+        loginMessage.textContent = '';
+      } catch (error) {
+        deliveries.textContent = error.message;
+      } finally {
+        logoutButton.disabled = false;
+      }
+    });
+
     async function action(id, actionName) {
-      await api('/api/admin/deliveries/' + encodeURIComponent(id) + '/' + actionName, {method: 'POST', body: '{}'});
-      await loadDeliveries();
+      deliveries.setAttribute('aria-busy', 'true');
+      try {
+        await api('/api/admin/deliveries/' + encodeURIComponent(id) + '/' + actionName, {method: 'POST', body: '{}'});
+        await loadDeliveries();
+      } catch (error) {
+        deliveries.textContent = error.message;
+      } finally {
+        deliveries.removeAttribute('aria-busy');
+      }
     }
 
     async function loadDeliveries() {
-      deliveries.textContent = 'Loading...';
+      deliveries.innerHTML = '<div class="loading-state">Loading your deliveries…</div>';
       try {
+        const profile = await api('/api/admin/profile');
+        partnerName.textContent = profile.name;
         const items = await api('/api/admin/deliveries');
         deliveries.textContent = '';
         if (!items.length) {
-          deliveries.textContent = 'No active assigned deliveries.';
+          const empty = document.createElement('div');
+          empty.className = 'empty-state';
+          empty.textContent = 'There are no active assigned deliveries right now.';
+          deliveries.appendChild(empty);
           return;
         }
         for (const item of items) {
           const card = document.createElement('article');
           card.className = 'card delivery';
-          card.innerHTML = '<strong>' + item.status.replaceAll('_', ' ') + '</strong>' +
-            '<p>' + escapeHtml(item.pickupAddress) + ' -> ' + escapeHtml(item.dropoffAddress) + '</p>' +
-            '<p class="meta">Delivery ID: ' + escapeHtml(item.deliveryId) + '</p>';
+          const top = document.createElement('div');
+          top.className = 'delivery-top';
+          const status = document.createElement('span');
+          status.className = 'status';
+          status.textContent = item.status.replaceAll('_', ' ');
+          const id = document.createElement('span');
+          id.className = 'delivery-id';
+          id.textContent = 'Delivery ' + item.deliveryId;
+          top.append(status, id);
+
+          const route = document.createElement('div');
+          route.className = 'route';
+          route.appendChild(createAddress('Pickup', item.pickupAddress));
+          route.appendChild(createAddress('Drop-off', item.dropoffAddress));
+          card.append(top, route);
+
           const actions = document.createElement('div');
           actions.className = 'actions';
           if (item.status === 'ASSIGNED') {
             const picked = document.createElement('button');
+            picked.className = 'primary';
+            picked.type = 'button';
             picked.textContent = 'Mark picked up';
             picked.addEventListener('click', () => action(item.deliveryId, 'picked-up'));
             actions.appendChild(picked);
           } else if (item.status === 'PICKED_UP') {
             const delivered = document.createElement('button');
+            delivered.className = 'primary';
+            delivered.type = 'button';
             delivered.textContent = 'Mark delivered';
             delivered.addEventListener('click', () => action(item.deliveryId, 'delivered'));
             actions.appendChild(delivered);
           }
-          card.appendChild(actions);
+          if (actions.childElementCount) card.appendChild(actions);
           deliveries.appendChild(card);
         }
       } catch (error) {
@@ -116,21 +312,38 @@
           localStorage.removeItem(tokenKey);
           login.hidden = false;
           section.hidden = true;
+          partnerBlock.hidden = true;
+          codeField.hidden = true;
+          codeInput.required = false;
+          verifyCodeButton.hidden = true;
+          authError.textContent = 'Your session expired. Request a new sign-in code.';
         }
-        deliveries.textContent = error.message;
+        deliveries.replaceChildren();
+        const errorMessage = document.createElement('p');
+        errorMessage.className = 'error';
+        errorMessage.setAttribute('role', 'alert');
+        errorMessage.textContent = error.message;
+        deliveries.appendChild(errorMessage);
       }
     }
 
-    function escapeHtml(value) {
-      const span = document.createElement('span');
-      span.textContent = value || '';
-      return span.innerHTML;
+    function createAddress(label, address) {
+      const wrapper = document.createElement('div');
+      const heading = document.createElement('span');
+      heading.className = 'route-label';
+      heading.textContent = label;
+      const value = document.createElement('div');
+      value.className = 'route-address';
+      value.textContent = address || 'Address unavailable';
+      wrapper.append(heading, value);
+      return wrapper;
     }
 
     document.querySelector('#refresh').addEventListener('click', loadDeliveries);
     if (localStorage.getItem(tokenKey)) {
       login.hidden = true;
       section.hidden = false;
+      partnerBlock.hidden = false;
       loadDeliveries();
     }
   </script>

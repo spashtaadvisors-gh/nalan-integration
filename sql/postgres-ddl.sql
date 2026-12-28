@@ -87,11 +87,13 @@ CREATE INDEX idx_deliveries_app_driver ON deliveries(driver_id);
 CREATE TABLE IF NOT EXISTS admin_email_challenges (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES delivery_partners(user_id) ON DELETE CASCADE,
-    delivery_id UUID NOT NULL REFERENCES deliveries(delivery_id) ON DELETE CASCADE,
+    delivery_id UUID REFERENCES deliveries(delivery_id) ON DELETE CASCADE,
     code_hash VARCHAR(64) NOT NULL,
     expires_at TIMESTAMPTZ NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
     used_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    attempts INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS admin_email_challenges_user_delivery_idx

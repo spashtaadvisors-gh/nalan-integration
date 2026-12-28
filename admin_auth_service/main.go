@@ -13,7 +13,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net/http"
+	"net/mail"
+	"net/smtp"
 	"os"
 	"os/signal"
 	"strings"
@@ -24,6 +27,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type settings struct {
@@ -33,8 +37,21 @@ type settings struct {
 	deliveryClientCert string
 	deliveryClientKey  string
 	deliveryServerCA   string
+	appEnvironment     string
+	smtpHost           string
+	smtpPort           string
+	smtpUsername       string
+	smtpPassword       string
+	smtpFrom           string
 	sessionTTL         time.Duration
 }
+
+const (
+	adminSessionTTL           = 24 * time.Hour
+	adminLoginCodeTTL         = 10 * time.Minute
+	adminLoginCodeResend      = time.Minute
+	adminLoginCodeMaxAttempts = 5
+)
 
 func loadSettings() (settings, error) {
 	value := settings{
@@ -44,17 +61,16 @@ func loadSettings() (settings, error) {
 		deliveryClientCert: envOrDefault("DELIVERY_CLIENT_CERT_FILE", "/run/secrets/admin-client.crt"),
 		deliveryClientKey:  envOrDefault("DELIVERY_CLIENT_KEY_FILE", "/run/secrets/admin-client.key"),
 		deliveryServerCA:   envOrDefault("DELIVERY_SERVER_CA_FILE", "/run/secrets/delivery-server-ca.crt"),
-		sessionTTL:         12 * time.Hour,
+		appEnvironment:     envOrDefault("APP_ENV", "development"),
+		smtpHost:           strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		smtpPort:           envOrDefault("SMTP_PORT", "587"),
+		smtpUsername:       os.Getenv("SMTP_USERNAME"),
+		smtpPassword:       os.Getenv("SMTP_PASSWORD"),
+		smtpFrom:           envOrDefault("SMTP_FROM", "no-reply@routerunner.local"),
+		sessionTTL:         adminSessionTTL,
 	}
 	if strings.TrimSpace(value.databaseURL) == "" {
 		return settings{}, errors.New("DATABASE_URL is required")
-	}
-	if ttl := strings.TrimSpace(os.Getenv("ADMIN_SESSION_TTL")); ttl != "" {
-		duration, err := time.ParseDuration(ttl)
-		if err != nil || duration <= 0 {
-			return settings{}, errors.New("ADMIN_SESSION_TTL must be a positive duration")
-		}
-		value.sessionTTL = duration
 	}
 	return value, nil
 }
@@ -79,9 +95,10 @@ func normalizeDatabaseURL(databaseURL string) string {
 type adminEmailChallenge struct {
 	ID         uuid.UUID  `gorm:"column:id;type:uuid;primaryKey"`
 	UserID     uuid.UUID  `gorm:"column:user_id;type:uuid"`
-	DeliveryID uuid.UUID  `gorm:"column:delivery_id;type:uuid"`
+	DeliveryID *uuid.UUID `gorm:"column:delivery_id;type:uuid"`
 	CodeHash   string     `gorm:"column:code_hash"`
 	ExpiresAt  time.Time  `gorm:"column:expires_at"`
+	Attempts   int        `gorm:"column:attempts"`
 	UsedAt     *time.Time `gorm:"column:used_at"`
 	CreatedAt  time.Time  `gorm:"column:created_at"`
 }
@@ -145,11 +162,21 @@ type deliverySummary struct {
 	DeliveredAt    *time.Time `json:"deliveredAt,omitempty"`
 }
 
+type partnerProfile struct {
+	Name string `json:"name"`
+}
+
 type api struct {
-	db          *gorm.DB
-	client      *http.Client
-	deliveryURL string
-	sessionTTL  time.Duration
+	db             *gorm.DB
+	client         *http.Client
+	deliveryURL    string
+	sessionTTL     time.Duration
+	appEnvironment string
+	smtpHost       string
+	smtpPort       string
+	smtpUsername   string
+	smtpPassword   string
+	smtpFrom       string
 }
 
 func newRouter(service api) *gin.Engine {
@@ -165,7 +192,10 @@ func newRouter(service api) *gin.Engine {
 		}
 		c.Status(http.StatusNoContent)
 	})
+	router.POST("/api/admin/auth/request-code", service.requestCode)
 	router.POST("/api/admin/auth/verify", service.verifyCode)
+	router.POST("/api/admin/auth/logout", service.requireSession, service.logout)
+	router.GET("/api/admin/profile", service.requireSession, service.getProfile)
 	router.GET("/api/admin/deliveries", service.requireSession, service.listDeliveries)
 	router.POST("/api/admin/deliveries/:delivery_id/picked-up", service.requireSession, service.markPickedUp)
 	router.POST("/api/admin/deliveries/:delivery_id/delivered", service.requireSession, service.markDelivered)
@@ -175,6 +205,132 @@ func newRouter(service api) *gin.Engine {
 type verifyCodeRequest struct {
 	Email string `json:"email"`
 	Code  string `json:"code"`
+}
+
+type requestCodeInput struct {
+	Email string `json:"email"`
+}
+
+func (service api) requestCode(c *gin.Context) {
+	var input requestCodeInput
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a valid email address is required"})
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(input.Email))
+	parsedEmail, err := mail.ParseAddress(email)
+	if err != nil || !strings.EqualFold(parsedEmail.Address, email) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "a valid email address is required"})
+		return
+	}
+	if service.smtpHost == "" && !isDevelopmentEnvironment(service.appEnvironment) {
+		log.Printf("request admin sign-in code: SMTP_HOST is not configured")
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "email delivery is unavailable"})
+		return
+	}
+
+	var partner adminUser
+	err = service.db.WithContext(c.Request.Context()).
+		Table("delivery_partners").
+		Select("user_id").
+		Where("LOWER(email) = ?", email).
+		Take(&partner).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusAccepted, loginCodeRequestResponse())
+		return
+	}
+	if err != nil {
+		log.Printf("look up admin sign-in email: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to request sign-in code"})
+		return
+	}
+
+	now := time.Now().UTC()
+	var recentCount int64
+	err = service.db.WithContext(c.Request.Context()).
+		Model(&adminEmailChallenge{}).
+		Where("user_id = ? AND delivery_id IS NULL AND used_at IS NULL AND created_at > ?",
+			partner.UserID, now.Add(-adminLoginCodeResend)).
+		Count(&recentCount).Error
+	if err != nil {
+		log.Printf("check admin sign-in code rate limit: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to request sign-in code"})
+		return
+	}
+	if recentCount > 0 {
+		c.JSON(http.StatusAccepted, loginCodeRequestResponse())
+		return
+	}
+
+	codeValue, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		log.Printf("generate admin sign-in code: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to request sign-in code"})
+		return
+	}
+	code := fmt.Sprintf("%06d", codeValue.Int64())
+	codeHash := sha256.Sum256([]byte(code))
+	challenge := adminEmailChallenge{
+		ID: uuid.New(), UserID: partner.UserID,
+		CodeHash:  hex.EncodeToString(codeHash[:]),
+		ExpiresAt: now.Add(adminLoginCodeTTL), CreatedAt: now,
+	}
+	if err := service.db.WithContext(c.Request.Context()).Create(&challenge).Error; err != nil {
+		log.Printf("store admin sign-in code: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to request sign-in code"})
+		return
+	}
+	if isDevelopmentEnvironment(service.appEnvironment) {
+		log.Printf("development mode; not sending sign-in email; code for partner %s is %s",
+			partner.UserID, code)
+	} else {
+		if err := service.sendLoginCode(email, code); err != nil {
+			log.Printf("send admin sign-in code: %v", err)
+			if updateErr := service.db.WithContext(c.Request.Context()).
+				Model(&adminEmailChallenge{}).
+				Where("id = ?", challenge.ID).
+				Update("used_at", time.Now().UTC()).Error; updateErr != nil {
+				log.Printf("invalidate unsent admin sign-in code: %v", updateErr)
+			}
+			c.JSON(http.StatusBadGateway, gin.H{"error": "unable to send sign-in code"})
+			return
+		}
+	}
+	c.JSON(http.StatusAccepted, loginCodeRequestResponse())
+}
+
+func isDevelopmentEnvironment(environment string) bool {
+	switch strings.ToLower(strings.TrimSpace(environment)) {
+	case "dev", "development":
+		return true
+	default:
+		return false
+	}
+}
+
+func loginCodeRequestResponse() gin.H {
+	return gin.H{"message": "If this email belongs to a delivery partner, a sign-in code has been sent."}
+}
+
+func (service api) sendLoginCode(email, code string) error {
+	address := service.smtpHost + ":" + service.smtpPort
+	var auth smtp.Auth
+	if service.smtpUsername != "" {
+		auth = smtp.PlainAuth("", service.smtpUsername, service.smtpPassword, service.smtpHost)
+	}
+	message := fmt.Sprintf(
+		"To: %s\r\n"+
+			"From: %s\r\n"+
+			"Subject: RouteRunner sign-in code\r\n"+
+			"MIME-Version: 1.0\r\n"+
+			"Content-Type: text/plain; charset=UTF-8\r\n\r\n"+
+			"Your RouteRunner sign-in code is %s.\r\n"+
+			"This code expires in 10 minutes. If you did not request it, you can ignore this email.\r\n",
+		email, service.smtpFrom, code)
+	if err := smtp.SendMail(address, auth, service.smtpFrom, []string{email}, []byte(message)); err != nil {
+		return fmt.Errorf("send SMTP message: %w", err)
+	}
+	return nil
 }
 
 func (service api) verifyCode(c *gin.Context) {
@@ -200,23 +356,48 @@ func (service api) verifyCode(c *gin.Context) {
 	codeHashString := hex.EncodeToString(codeHash[:])
 	now := time.Now().UTC()
 	var sessionToken string
+	var authErr error
 	err := service.db.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
 		var challenge adminEmailChallenge
 		err := tx.Table("admin_email_challenges").
 			Select("admin_email_challenges.*").
 			Joins("JOIN delivery_partners ON delivery_partners.user_id = admin_email_challenges.user_id").
-			Where("LOWER(delivery_partners.email) = ? AND admin_email_challenges.used_at IS NULL AND admin_email_challenges.expires_at > ?",
+			Where(`LOWER(delivery_partners.email) = ?
+				AND admin_email_challenges.delivery_id IS NULL
+				AND admin_email_challenges.used_at IS NULL
+				AND admin_email_challenges.expires_at > ?`,
 				email, now).
 			Order("admin_email_challenges.created_at DESC").
+			Clauses(clause.Locking{Strength: "UPDATE"}).
 			Take(&challenge).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.New("invalid or expired auth code")
+			authErr = errors.New("invalid or expired auth code")
+			return nil
 		}
 		if err != nil {
 			return err
 		}
+		if challenge.Attempts >= adminLoginCodeMaxAttempts {
+			authErr = errors.New("invalid or expired auth code")
+			return nil
+		}
 		if subtle.ConstantTimeCompare([]byte(challenge.CodeHash), []byte(codeHashString)) != 1 {
-			return errors.New("invalid or expired auth code")
+			updates := map[string]any{"attempts": challenge.Attempts + 1}
+			if challenge.Attempts+1 >= adminLoginCodeMaxAttempts {
+				updates["used_at"] = now
+			}
+			update := tx.Model(&adminEmailChallenge{}).
+				Where("id = ? AND used_at IS NULL", challenge.ID).
+				Updates(updates)
+			if update.Error != nil {
+				return update.Error
+			}
+			if update.RowsAffected != 1 {
+				authErr = errors.New("invalid or expired auth code")
+				return nil
+			}
+			authErr = errors.New("invalid or expired auth code")
+			return nil
 		}
 		update := tx.Model(&adminEmailChallenge{}).
 			Where("id = ? AND used_at IS NULL", challenge.ID).
@@ -244,12 +425,12 @@ func (service api) verifyCode(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
-		status := http.StatusUnauthorized
-		if !strings.Contains(err.Error(), "invalid or expired") {
-			log.Printf("verify admin auth code: %v", err)
-			status = http.StatusInternalServerError
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		log.Printf("verify admin auth code: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to verify sign-in code"})
+		return
+	}
+	if authErr != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": authErr.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"token": sessionToken, "expiresInSeconds": int(service.sessionTTL.Seconds())})
@@ -287,7 +468,26 @@ func (service api) requireSession(c *gin.Context) {
 	_ = service.db.WithContext(c.Request.Context()).Model(&adminSession{}).
 		Where("id = ?", session.ID).Update("last_used_at", now)
 	c.Set("partnerUserID", session.UserID.String())
+	c.Set("adminSessionID", session.ID.String())
 	c.Next()
+}
+
+func (service api) logout(c *gin.Context) {
+	sessionID, err := uuid.Parse(c.GetString("adminSessionID"))
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "invalid partner session"})
+		return
+	}
+	result := service.db.WithContext(c.Request.Context()).
+		Model(&adminSession{}).
+		Where("id = ? AND revoked_at IS NULL", sessionID).
+		Update("revoked_at", time.Now().UTC())
+	if result.Error != nil {
+		log.Printf("revoke admin session: %v", result.Error)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to end session"})
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func bearerToken(header string) string {
@@ -296,6 +496,35 @@ func bearerToken(header string) string {
 		return ""
 	}
 	return strings.TrimSpace(header[len(prefix):])
+}
+
+func (service api) getProfile(c *gin.Context) {
+	partnerID, err := uuid.Parse(c.GetString("partnerUserID"))
+	if err != nil {
+		c.JSON(http.StatusForbidden, gin.H{"error": "invalid partner session"})
+		return
+	}
+	var profile partnerProfile
+	err = service.db.WithContext(c.Request.Context()).
+		Table("delivery_partners").
+		Select(`COALESCE(
+			NULLIF(BTRIM(full_name), ''),
+			NULLIF(BTRIM(CONCAT_WS(' ', first_name, last_name)), ''),
+			NULLIF(BTRIM(email), ''),
+			'Delivery Partner'
+		) AS name`).
+		Where("user_id = ?", partnerID).
+		Take(&profile).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "partner profile not found"})
+		return
+	}
+	if err != nil {
+		log.Printf("load admin partner profile: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to load partner profile"})
+		return
+	}
+	c.JSON(http.StatusOK, profile)
 }
 
 func (service api) listDeliveries(c *gin.Context) {
@@ -461,7 +690,10 @@ func run(ctx context.Context) error {
 	}
 	server := &http.Server{
 		Addr: value.listenAddress, Handler: newRouter(api{
-			db: database, client: client, deliveryURL: value.deliveryServiceURL, sessionTTL: value.sessionTTL,
+			db: database, client: client, deliveryURL: value.deliveryServiceURL,
+			sessionTTL: value.sessionTTL, appEnvironment: value.appEnvironment,
+			smtpHost: value.smtpHost, smtpPort: value.smtpPort,
+			smtpUsername: value.smtpUsername, smtpPassword: value.smtpPassword, smtpFrom: value.smtpFrom,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,

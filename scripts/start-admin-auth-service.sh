@@ -38,5 +38,10 @@ docker run --detach \
   --env "DATABASE_URL=${database_url}" \
   --env "LISTEN_ADDR=:8446" \
   --env "DELIVERY_SERVICE_URL=${DELIVERY_SERVICE_URL:-https://delivery-service:8443}" \
-  --env "ADMIN_SESSION_TTL=${ADMIN_SESSION_TTL:-12h}" \
+  --env "APP_ENV=${APP_ENV:-development}" \
+  --env "SMTP_HOST=${SMTP_HOST:-}" \
+  --env "SMTP_PORT=${SMTP_PORT:-587}" \
+  --env "SMTP_USERNAME=${SMTP_USERNAME:-}" \
+  --env "SMTP_PASSWORD=${SMTP_PASSWORD:-}" \
+  --env "SMTP_FROM=${SMTP_FROM:-no-reply@routerunner.local}" \
   "$image"
