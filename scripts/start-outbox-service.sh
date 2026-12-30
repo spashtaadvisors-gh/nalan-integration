@@ -5,14 +5,20 @@ container_name=outbox-service
 image=outbox-service:latest
 network=routerunner-net
 database_host=${DATABASE_HOST:-host.docker.internal}
-kafka_ca_file=${KAFKA_SSL_CA_FILE:-/home/settiy/routerunner/certs/kafka-broker_pubk.crt}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
-: "${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME:?KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME is required}"
-: "${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD:?KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD is required}"
-if [[ ! -f "$kafka_ca_file" ]]; then
-  printf 'ERROR: Kafka CA certificate not found: %s\n' "$kafka_ca_file" >&2
-  exit 1
+: "${EVENT_GRID_TOPIC_ENDPOINT:?EVENT_GRID_TOPIC_ENDPOINT is required}"
+
+azure_credential_env=()
+if [[ -n "${AZURE_TENANT_ID:-}" || -n "${AZURE_CLIENT_ID:-}" || -n "${AZURE_CLIENT_SECRET:-}" ]]; then
+  : "${AZURE_TENANT_ID:?AZURE_TENANT_ID is required when using a local service principal}"
+  : "${AZURE_CLIENT_ID:?AZURE_CLIENT_ID is required when using a local service principal}"
+  : "${AZURE_CLIENT_SECRET:?AZURE_CLIENT_SECRET is required when using a local service principal}"
+  azure_credential_env+=(
+    --env "AZURE_TENANT_ID=${AZURE_TENANT_ID}"
+    --env "AZURE_CLIENT_ID=${AZURE_CLIENT_ID}"
+    --env "AZURE_CLIENT_SECRET=${AZURE_CLIENT_SECRET}"
+  )
 fi
 
 database_url="$DATABASE_URL"
@@ -30,12 +36,9 @@ docker run --detach \
   --network "$network" \
   --add-host "host.docker.internal:host-gateway" \
   --restart unless-stopped \
-  --mount "type=bind,source=${kafka_ca_file},target=/run/secrets/kafka/kafka-broker_pubk.crt,readonly" \
   --env "DATABASE_URL=${database_url}" \
-  --env "KAFKA_ENDPOINT=${KAFKA_ENDPOINT:-kafka:9092}" \
-  --env "KAFKA_SSL_CA_FILE=/run/secrets/kafka/kafka-broker_pubk.crt" \
-  --env "KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME=${KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME}" \
-  --env "KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD=${KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD}" \
+  --env "EVENT_GRID_TOPIC_ENDPOINT=${EVENT_GRID_TOPIC_ENDPOINT}" \
   --env "OUTBOX_POLL_INTERVAL=${OUTBOX_POLL_INTERVAL:-2s}" \
   --env "OUTBOX_BATCH_SIZE=${OUTBOX_BATCH_SIZE:-50}" \
+  "${azure_credential_env[@]}" \
   "$image"

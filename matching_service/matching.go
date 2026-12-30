@@ -4,47 +4,50 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql/driver"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"net/smtp"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/segmentio/kafka-go"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
 const (
-	deliveryEventsTopic         = "delivery-events"
-	matchingRetryStateTopic     = "delivery-matching-retry-state"
 	matchingNoPartnerRetryDelay = 3 * time.Minute
 	matchingRetryFailureDelay   = 30 * time.Second
-	retryStateReadTimeout       = time.Second
+	retryWorkerInterval         = time.Second
+	eventGridMaxBodyBytes       = 1 << 20
+	eventGridValidationEvent    = "Microsoft.EventGrid.SubscriptionValidationEvent"
 )
 
 type matchingService struct {
-	db               *gorm.DB
-	retryStateWriter kafkaMessageWriter
-	config           settings
-	retryStateMu     *sync.Mutex
-	notifier         assignmentNotifier
+	db       *gorm.DB
+	config   settings
+	notifier assignmentNotifier
 }
 
 type assignmentNotifier interface {
 	NotifyAssigned(context.Context, uuid.UUID) error
 }
 
-type kafkaMessageWriter interface {
-	WriteMessages(context.Context, ...kafka.Message) error
-}
+type assignmentOutcome uint8
+
+const (
+	assignmentPending assignmentOutcome = iota
+	assignmentComplete
+	assignmentTerminal
+)
 
 type deliveryRequestedEvent struct {
 	EventType       string `json:"eventType"`
@@ -126,11 +129,129 @@ func (value jsonb) Value() (driver.Value, error) {
 }
 
 type matchingRetryState struct {
-	DeliveryID string    `json:"deliveryId"`
-	EventTopic string    `json:"eventTopic"`
-	Partition  int       `json:"partition"`
-	Offset     int64     `json:"offset"`
-	RetryAt    time.Time `json:"retryAt"`
+	DeliveryID uuid.UUID `gorm:"column:delivery_id;type:uuid;primaryKey"`
+	EventID    string    `gorm:"column:event_id"`
+	Payload    []byte    `gorm:"column:payload;type:jsonb"`
+	RetryAt    time.Time `gorm:"column:retry_at"`
+	CreatedAt  time.Time `gorm:"column:created_at"`
+}
+
+func (matchingRetryState) TableName() string { return "matching_event_retries" }
+
+type eventGridDelivery struct {
+	ID        string          `json:"id"`
+	EventType string          `json:"eventType"`
+	Data      json.RawMessage `json:"data"`
+}
+
+type eventGridValidationData struct {
+	ValidationCode string `json:"validationCode"`
+}
+
+func (service matchingService) handleEventGrid(writer http.ResponseWriter, request *http.Request) {
+	expectedToken := []byte(service.config.eventGridWebhookToken)
+	providedToken := []byte(request.URL.Query().Get("webhook-token"))
+	if len(expectedToken) == 0 || len(providedToken) != len(expectedToken) ||
+		subtle.ConstantTimeCompare(providedToken, expectedToken) != 1 {
+		http.Error(writer, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	request.Body = http.MaxBytesReader(writer, request.Body, eventGridMaxBodyBytes)
+	var events []eventGridDelivery
+	decoder := json.NewDecoder(request.Body)
+	if err := decoder.Decode(&events); err != nil {
+		http.Error(writer, "invalid Event Grid event batch", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		http.Error(writer, "invalid Event Grid event batch", http.StatusBadRequest)
+		return
+	}
+	if len(events) == 0 {
+		http.Error(writer, "Event Grid event batch must not be empty", http.StatusBadRequest)
+		return
+	}
+	for _, event := range events {
+		if event.EventType == eventGridValidationEvent {
+			if len(events) != 1 {
+				http.Error(writer, "subscription validation must be sent alone", http.StatusBadRequest)
+				return
+			}
+			var data eventGridValidationData
+			if err := json.Unmarshal(event.Data, &data); err != nil || data.ValidationCode == "" {
+				http.Error(writer, "invalid Event Grid validation event", http.StatusBadRequest)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(writer).Encode(map[string]string{"validationResponse": data.ValidationCode})
+			return
+		}
+		if event.ID == "" || event.EventType == "" || len(event.Data) == 0 {
+			http.Error(writer, "invalid Event Grid event", http.StatusBadRequest)
+			return
+		}
+		if err := service.processEvent(request.Context(), event); err != nil {
+			log.Printf("process Event Grid event %s (%s): %v", event.ID, event.EventType, err)
+			http.Error(writer, "event processing failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (service matchingService) processEvent(ctx context.Context, event eventGridDelivery) error {
+	switch event.EventType {
+	case "DeliveryRequested":
+		var data deliveryRequestedEvent
+		if err := json.Unmarshal(event.Data, &data); err != nil {
+			return fmt.Errorf("decode DeliveryRequested data: %w", err)
+		}
+		deliveryID, err := uuid.Parse(strings.TrimSpace(data.deliveryID()))
+		if err != nil {
+			return fmt.Errorf("invalid delivery ID: %w", err)
+		}
+		outcome, err := service.assignDelivery(ctx, data)
+		if err != nil {
+			return err
+		}
+		if outcome == assignmentComplete {
+			log.Printf("delivery request %s resolved for pickup state %q", deliveryID, data.pickupState())
+			if service.notifier != nil {
+				if err := service.notifier.NotifyAssigned(ctx, deliveryID); err != nil {
+					return fmt.Errorf("send assignment email for delivery %s: %w", deliveryID, err)
+				}
+			}
+			return service.deleteRetryState(ctx, deliveryID)
+		}
+		if outcome == assignmentTerminal {
+			return service.deleteRetryState(ctx, deliveryID)
+		}
+		if err := service.writeRetryState(ctx, matchingRetryState{
+			DeliveryID: deliveryID,
+			EventID:    event.ID,
+			Payload:    event.Data,
+			RetryAt:    time.Now().UTC().Add(matchingNoPartnerRetryDelay),
+			CreatedAt:  time.Now().UTC(),
+		}); err != nil {
+			return fmt.Errorf("schedule state assignment retry for delivery %s: %w", deliveryID, err)
+		}
+		log.Printf("no partner mapped for pickup state %q; retrying delivery %s in %s",
+			data.pickupState(), deliveryID, matchingNoPartnerRetryDelay)
+	case "DeliveryAssigned", "DeliveryCancelled", "DeliveryFailed":
+		var data deliveryRequestedEvent
+		if err := json.Unmarshal(event.Data, &data); err != nil {
+			return fmt.Errorf("decode %s data: %w", event.EventType, err)
+		}
+		deliveryID, err := uuid.Parse(strings.TrimSpace(data.deliveryID()))
+		if err != nil {
+			return fmt.Errorf("invalid delivery ID in %s event: %w", event.EventType, err)
+		}
+		if err := service.deleteRetryState(ctx, deliveryID); err != nil {
+			return fmt.Errorf("clear matching retry for delivery %s: %w", deliveryID, err)
+		}
+	}
+	return nil
 }
 
 type adminEmailChallenge struct {
@@ -243,256 +364,140 @@ func (notifier smtpAssignmentNotifier) NotifyAssigned(ctx context.Context, deliv
 	return nil
 }
 
-func (service *matchingService) consumeDeliveryEvents(ctx context.Context, reader *kafka.Reader) error {
-	return consumeKafka(ctx, reader, func(ctx context.Context, message kafka.Message) error {
-		var event deliveryRequestedEvent
-		if err := json.Unmarshal(message.Value, &event); err != nil {
-			return fmt.Errorf("decode delivery event at offset %d: %w", message.Offset, err)
-		}
-		switch event.eventType() {
-		case "DeliveryRequested":
-			assigned, err := service.assignDelivery(ctx, event)
-			if err != nil {
-				return fmt.Errorf("assign delivery event at offset %d: %w", message.Offset, err)
-			}
-			deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
-			if err != nil {
-				return fmt.Errorf("invalid delivery ID in event at offset %d: %w", message.Offset, err)
-			}
-			if assigned {
-				log.Printf("delivery request %s resolved for pickup state %q", deliveryID, event.pickupState())
-				if service.notifier != nil {
-					if err := service.notifier.NotifyAssigned(ctx, deliveryID); err != nil {
-						return fmt.Errorf("send assignment email for delivery %s: %w", deliveryID, err)
-					}
-				}
-				return nil
-			}
-			if err := service.writeRetryState(ctx, matchingRetryState{
-				DeliveryID: deliveryID.String(),
-				EventTopic: message.Topic,
-				Partition:  message.Partition,
-				Offset:     message.Offset,
-				RetryAt:    time.Now().UTC().Add(matchingNoPartnerRetryDelay),
-			}); err != nil {
-				return fmt.Errorf("schedule state assignment retry for delivery %s: %w", deliveryID, err)
-			}
-			log.Printf("no partner mapped for pickup state %q; retrying delivery %s in %s",
-				event.pickupState(), deliveryID, matchingNoPartnerRetryDelay)
-		case "DeliveryAssigned", "DeliveryCancelled", "DeliveryFailed":
-			deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
-			if err != nil {
-				return fmt.Errorf("invalid delivery ID in %s event at offset %d: %w", event.eventType(), message.Offset, err)
-			}
-			service.retryStateMu.Lock()
-			if err := service.deleteRetryState(ctx, deliveryID); err != nil {
-				service.retryStateMu.Unlock()
-				return fmt.Errorf("clear matching retry for delivery %s: %w", deliveryID, err)
-			}
-			service.retryStateMu.Unlock()
-		}
-		return nil
-	})
-}
-
-func consumeKafka(ctx context.Context, reader *kafka.Reader, handle func(context.Context, kafka.Message) error) error {
+func (service matchingService) runRetryWorker(ctx context.Context) error {
+	ticker := time.NewTicker(retryWorkerInterval)
+	defer ticker.Stop()
 	for {
-		message, err := reader.FetchMessage(ctx)
-		if err != nil {
+		if err := service.processDueRetries(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			return fmt.Errorf("fetch Kafka message: %w", err)
+			log.Printf("process matching retries: %v", err)
 		}
-		if err := handle(ctx, message); err != nil {
-			return err
-		}
-		if err := reader.CommitMessages(ctx, message); err != nil {
-			return fmt.Errorf("commit Kafka offset %d: %w", message.Offset, err)
-		}
-	}
-}
-
-func (service *matchingService) consumeRetryStates(ctx context.Context, reader *kafka.Reader) error {
-	states := make(map[string]matchingRetryState)
-	for {
-		readCtx, cancel := context.WithTimeout(ctx, retryStateReadTimeout)
-		message, err := reader.FetchMessage(readCtx)
-		cancel()
-		if err == nil {
-			if err := applyRetryStateRecord(message, states); err != nil {
-				return fmt.Errorf("apply matching retry-state record: %w", err)
-			}
-			continue
-		}
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil
+		case <-ticker.C:
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			if err := service.processDueRetries(ctx, states); err != nil {
-				return err
-			}
-			continue
-		}
-		return fmt.Errorf("fetch matching retry-state record: %w", err)
 	}
 }
 
-func applyRetryStateRecord(message kafka.Message, states map[string]matchingRetryState) error {
-	key := string(message.Key)
-	if key == "" {
-		return errors.New("matching retry-state record has an empty key")
-	}
-	if len(message.Value) == 0 {
-		delete(states, key)
+func (service matchingService) processDueRetries(ctx context.Context) error {
+	var assignedStates []matchingRetryState
+	err := service.db.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
+		var states []matchingRetryState
+		if err := transaction.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("retry_at <= ?", time.Now().UTC()).
+			Order("retry_at ASC").
+			Limit(100).
+			Find(&states).Error; err != nil {
+			return fmt.Errorf("load due matching retries: %w", err)
+		}
+		for _, state := range states {
+			var event deliveryRequestedEvent
+			if err := json.Unmarshal(state.Payload, &event); err != nil {
+				return fmt.Errorf("decode retry event for delivery %s: %w", state.DeliveryID, err)
+			}
+			outcome, assignErr := service.assignDeliveryOn(ctx, transaction, event)
+			if assignErr != nil {
+				if err := transaction.Model(&matchingRetryState{}).
+					Where("delivery_id = ?", state.DeliveryID).
+					Update("retry_at", time.Now().UTC().Add(matchingRetryFailureDelay)).Error; err != nil {
+					return fmt.Errorf("reschedule retry for delivery %s after matching error %v: %w",
+						state.DeliveryID, assignErr, err)
+				}
+				log.Printf("state assignment retry failed for delivery %s; retrying after %s: %v",
+					state.DeliveryID, matchingRetryFailureDelay, assignErr)
+				continue
+			}
+			if outcome == assignmentComplete {
+				if err := transaction.Delete(&matchingRetryState{}, "delivery_id = ?", state.DeliveryID).Error; err != nil {
+					return fmt.Errorf("delete retry for delivery %s: %w", state.DeliveryID, err)
+				}
+				assignedStates = append(assignedStates, state)
+				continue
+			}
+			if outcome == assignmentTerminal {
+				if err := transaction.Delete(&matchingRetryState{}, "delivery_id = ?", state.DeliveryID).Error; err != nil {
+					return fmt.Errorf("delete terminal retry for delivery %s: %w", state.DeliveryID, err)
+				}
+				continue
+			}
+			if err := transaction.Model(&matchingRetryState{}).
+				Where("delivery_id = ?", state.DeliveryID).
+				Update("retry_at", time.Now().UTC().Add(matchingNoPartnerRetryDelay)).Error; err != nil {
+				return fmt.Errorf("schedule next retry for delivery %s: %w", state.DeliveryID, err)
+			}
+		}
 		return nil
+	})
+	if err != nil {
+		return err
 	}
-	var state matchingRetryState
-	if err := json.Unmarshal(message.Value, &state); err != nil {
-		return fmt.Errorf("decode matching retry state for key %q: %w", key, err)
-	}
-	if state.DeliveryID != key || state.EventTopic != deliveryEventsTopic ||
-		state.Partition < 0 || state.Offset < 0 || state.RetryAt.IsZero() {
-		return fmt.Errorf("invalid matching retry state for key %q", key)
-	}
-	deliveryID, err := uuid.Parse(key)
-	if err != nil || deliveryID.String() != key {
-		return fmt.Errorf("invalid delivery UUID in matching retry-state key %q", key)
-	}
-	states[key] = state
-	return nil
-}
-
-func (service *matchingService) processDueRetries(
-	ctx context.Context,
-	states map[string]matchingRetryState,
-) error {
-	service.retryStateMu.Lock()
-	defer service.retryStateMu.Unlock()
-
-	now := time.Now().UTC()
-	for key, state := range states {
-		if state.RetryAt.After(now) {
-			continue
-		}
-		event, err := service.readRequestedEvent(ctx, state)
-		if err != nil {
-			return fmt.Errorf("reload Kafka request for delivery %s: %w", state.DeliveryID, err)
-		}
-		assigned, err := service.assignDelivery(ctx, event)
-		if err != nil {
-			state.RetryAt = now.Add(matchingRetryFailureDelay)
-			if writeErr := service.writeRetryState(ctx, state); writeErr != nil {
-				return fmt.Errorf("reschedule retry for delivery %s after matching error %v: %w",
-					state.DeliveryID, err, writeErr)
+	for _, state := range assignedStates {
+		if service.notifier != nil {
+			if err := service.notifier.NotifyAssigned(ctx, state.DeliveryID); err != nil {
+				state.RetryAt = time.Now().UTC().Add(matchingRetryFailureDelay)
+				if scheduleErr := service.writeRetryState(ctx, state); scheduleErr != nil {
+					return fmt.Errorf("notify assignment for delivery %s: %v (schedule notification retry: %w)",
+						state.DeliveryID, err, scheduleErr)
+				}
+				log.Printf("assignment notification failed for delivery %s; retrying after %s: %v",
+					state.DeliveryID, matchingRetryFailureDelay, err)
 			}
-			log.Printf("state assignment retry failed for delivery %s; retrying after %s: %v",
-				state.DeliveryID, matchingRetryFailureDelay, err)
-			states[key] = state
-			continue
 		}
-		if assigned {
-			deliveryID, _ := uuid.Parse(state.DeliveryID)
-			if err := service.deleteRetryState(ctx, deliveryID); err != nil {
-				return fmt.Errorf("clear assigned delivery retry %s: %w", deliveryID, err)
-			}
-			delete(states, key)
-			continue
-		}
-		state.RetryAt = now.Add(matchingNoPartnerRetryDelay)
-		if err := service.writeRetryState(ctx, state); err != nil {
-			return fmt.Errorf("schedule next state assignment retry for delivery %s: %w", state.DeliveryID, err)
-		}
-		states[key] = state
 	}
 	return nil
-}
-
-func (service matchingService) readRequestedEvent(
-	ctx context.Context,
-	state matchingRetryState,
-) (deliveryRequestedEvent, error) {
-	reader, err := newKafkaPartitionReader(service.config, state.EventTopic, state.Partition, state.Offset)
-	if err != nil {
-		return deliveryRequestedEvent{}, err
-	}
-	defer func() {
-		if err := reader.Close(); err != nil {
-			log.Printf("close Kafka replay reader for delivery %s: %v", state.DeliveryID, err)
-		}
-	}()
-	message, err := reader.FetchMessage(ctx)
-	if err != nil {
-		return deliveryRequestedEvent{}, fmt.Errorf("fetch Kafka offset %d: %w", state.Offset, err)
-	}
-	if message.Offset != state.Offset {
-		return deliveryRequestedEvent{}, fmt.Errorf("read Kafka offset %d, want %d", message.Offset, state.Offset)
-	}
-	var event deliveryRequestedEvent
-	if err := json.Unmarshal(message.Value, &event); err != nil {
-		return deliveryRequestedEvent{}, fmt.Errorf("decode Kafka request at offset %d: %w", state.Offset, err)
-	}
-	deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
-	if err != nil {
-		return deliveryRequestedEvent{}, fmt.Errorf("invalid delivery ID in Kafka request at offset %d: %w", state.Offset, err)
-	}
-	if event.eventType() != "DeliveryRequested" || deliveryID.String() != state.DeliveryID {
-		return deliveryRequestedEvent{}, fmt.Errorf("Kafka offset %d is not the expected delivery request", state.Offset)
-	}
-	return event, nil
 }
 
 func (service matchingService) writeRetryState(ctx context.Context, state matchingRetryState) error {
-	payload, err := json.Marshal(state)
-	if err != nil {
-		return fmt.Errorf("serialize matching retry state: %w", err)
-	}
-	if err := service.retryStateWriter.WriteMessages(ctx, kafka.Message{
-		Topic: matchingRetryStateTopic,
-		Key:   []byte(state.DeliveryID),
-		Value: payload,
-		Time:  time.Now().UTC(),
-	}); err != nil {
-		return fmt.Errorf("write matching retry state to Kafka: %w", err)
-	}
-	return nil
+	return service.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "delivery_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"event_id", "payload", "retry_at",
+		}),
+	}).Create(&state).Error
 }
 
 func (service matchingService) deleteRetryState(ctx context.Context, deliveryID uuid.UUID) error {
-	if err := service.retryStateWriter.WriteMessages(ctx, kafka.Message{
-		Topic: matchingRetryStateTopic,
-		Key:   []byte(deliveryID.String()),
-		Value: nil,
-		Time:  time.Now().UTC(),
-	}); err != nil {
-		return fmt.Errorf("delete matching retry state from Kafka: %w", err)
-	}
-	return nil
+	return service.db.WithContext(ctx).Delete(&matchingRetryState{}, "delivery_id = ?", deliveryID).Error
 }
 
 func (service matchingService) assignDelivery(
 	ctx context.Context,
 	event deliveryRequestedEvent,
-) (bool, error) {
+) (assignmentOutcome, error) {
+	return service.assignDeliveryOn(ctx, service.db, event)
+}
+
+func (service matchingService) assignDeliveryOn(
+	ctx context.Context,
+	database *gorm.DB,
+	event deliveryRequestedEvent,
+) (assignmentOutcome, error) {
 	deliveryID, err := uuid.Parse(strings.TrimSpace(event.deliveryID()))
 	if err != nil {
-		return false, fmt.Errorf("invalid delivery ID: %w", err)
+		return assignmentPending, fmt.Errorf("invalid delivery ID: %w", err)
 	}
 	state := event.pickupState()
 	if state == "" {
-		return false, nil
+		return assignmentPending, nil
 	}
 
-	assigned := false
-	err = service.db.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
+	outcome := assignmentPending
+	err = database.WithContext(ctx).Transaction(func(transaction *gorm.DB) error {
 		var requested delivery
 		if err := transaction.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Select("delivery_id", "freshmart_customer_id", "driver_id", "status").
 			First(&requested, "delivery_id = ?", deliveryID).Error; err != nil {
 			return fmt.Errorf("lock delivery: %w", err)
 		}
-		if requested.DriverID != nil || (requested.Status != "REQUESTED" && requested.Status != "MATCHING") {
-			assigned = true
+		if requested.DriverID != nil || requested.Status == "ASSIGNED" {
+			outcome = assignmentComplete
+			return nil
+		}
+		if requested.Status != "REQUESTED" && requested.Status != "MATCHING" {
+			outcome = assignmentTerminal
 			return nil
 		}
 
@@ -526,13 +531,13 @@ func (service matchingService) assignDelivery(
 		if err := createAssignmentEvent(transaction, deliveryID, requested.FreshmartCustomerID, mapping.PartnerUserID, state, now); err != nil {
 			return err
 		}
-		assigned = true
+		outcome = assignmentComplete
 		return nil
 	})
 	if err != nil {
-		return false, err
+		return assignmentPending, err
 	}
-	return assigned, nil
+	return outcome, nil
 }
 
 func createAssignmentEvent(

@@ -1,56 +1,60 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
-	"github.com/segmentio/kafka-go"
-	"github.com/segmentio/kafka-go/sasl/scram"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-var topicPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,249}$`)
+var eventTypePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+
+const eventGridScope = "https://eventgrid.azure.net/.default"
 
 type settings struct {
-	databaseURL   string
-	kafkaEndpoint string
-	kafkaUsername string
-	kafkaPassword string
-	kafkaCAFile   string
-	pollInterval  time.Duration
-	batchSize     int
+	databaseURL       string
+	eventGridEndpoint string
+	pollInterval      time.Duration
+	batchSize         int
 }
 
 func loadSettings() (settings, error) {
 	value := settings{
-		databaseURL:   os.Getenv("DATABASE_URL"),
-		kafkaEndpoint: envOrDefault("KAFKA_ENDPOINT", "kafka:9092"),
-		kafkaUsername: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME"),
-		kafkaPassword: os.Getenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD"),
-		kafkaCAFile:   envOrDefault("KAFKA_SSL_CA_FILE", "/run/secrets/kafka/kafka-broker_pubk.crt"),
-		pollInterval:  2 * time.Second,
-		batchSize:     50,
+		databaseURL:       os.Getenv("DATABASE_URL"),
+		eventGridEndpoint: strings.TrimSpace(os.Getenv("EVENT_GRID_TOPIC_ENDPOINT")),
+		pollInterval:      2 * time.Second,
+		batchSize:         50,
 	}
 	for name, configured := range map[string]string{
-		"DATABASE_URL":                         value.databaseURL,
-		"KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME": value.kafkaUsername,
-		"KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD": value.kafkaPassword,
+		"DATABASE_URL":              value.databaseURL,
+		"EVENT_GRID_TOPIC_ENDPOINT": value.eventGridEndpoint,
 	} {
 		if strings.TrimSpace(configured) == "" {
 			return settings{}, fmt.Errorf("%s is required", name)
 		}
+	}
+	endpoint, err := url.Parse(value.eventGridEndpoint)
+	if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" ||
+		endpoint.User != nil || endpoint.Fragment != "" {
+		return settings{}, fmt.Errorf("EVENT_GRID_TOPIC_ENDPOINT must be an absolute HTTPS URL")
 	}
 	if raw := strings.TrimSpace(os.Getenv("OUTBOX_POLL_INTERVAL")); raw != "" {
 		interval, err := time.ParseDuration(raw)
@@ -90,81 +94,89 @@ type publisher interface {
 	Publish(context.Context, outboxEvent) error
 }
 
-type kafkaWriter interface {
-	WriteMessages(context.Context, ...kafka.Message) error
+type eventGridEvent struct {
+	ID          string          `json:"id"`
+	Subject     string          `json:"subject"`
+	EventType   string          `json:"eventType"`
+	EventTime   time.Time       `json:"eventTime"`
+	DataVersion string          `json:"dataVersion"`
+	Data        json.RawMessage `json:"data"`
 }
 
-type kafkaPublisher struct {
-	writer kafkaWriter
+type eventGridPublisher struct {
+	endpoint   string
+	credential azcore.TokenCredential
+	client     *http.Client
+	tokenMu    sync.Mutex
+	token      azcore.AccessToken
 }
 
-func topicForEventType(eventType string) string {
-	switch eventType {
-	case "DeliveryRequested", "DeliveryAssigned",
-		"PartnerArrivedAtPickup", "ItemPickedUp", "PartnerArrivedAtDropoff",
-		"ItemDelivered", "DeliveryCancelled", "DeliveryFailed":
-		return "delivery-events"
-	default:
-		return eventType
+func (publisher *eventGridPublisher) accessToken(ctx context.Context) (string, error) {
+	if publisher.credential == nil {
+		return "", fmt.Errorf("Event Grid token credential is not configured")
 	}
+
+	publisher.tokenMu.Lock()
+	defer publisher.tokenMu.Unlock()
+	if publisher.token.Token != "" && time.Until(publisher.token.ExpiresOn) > time.Minute {
+		return publisher.token.Token, nil
+	}
+
+	token, err := publisher.credential.GetToken(ctx, policy.TokenRequestOptions{
+		Scopes: []string{eventGridScope},
+	})
+	if err != nil {
+		return "", fmt.Errorf("acquire Microsoft Entra token for Event Grid: %w", err)
+	}
+	if token.Token == "" || !token.ExpiresOn.After(time.Now()) {
+		return "", fmt.Errorf("acquire Microsoft Entra token for Event Grid: credential returned an empty or expired token")
+	}
+	publisher.token = token
+	return token.Token, nil
 }
 
-func (publisher kafkaPublisher) Publish(ctx context.Context, event outboxEvent) error {
-	topic := topicForEventType(event.EventType)
-	if !topicPattern.MatchString(topic) {
-		return fmt.Errorf("outbox event %s has invalid Kafka topic %q", event.EventID, topic)
+func (publisher *eventGridPublisher) Publish(ctx context.Context, event outboxEvent) error {
+	if !eventTypePattern.MatchString(event.EventType) {
+		return fmt.Errorf("outbox event %s has invalid Event Grid event type %q", event.EventID, event.EventType)
 	}
 	if len(event.Payload) == 0 {
 		return fmt.Errorf("outbox event %s has an empty payload", event.EventID)
 	}
+	if !json.Valid(event.Payload) {
+		return fmt.Errorf("outbox event %s has invalid JSON payload", event.EventID)
+	}
+	batch, err := json.Marshal([]eventGridEvent{{
+		ID:          event.EventID,
+		Subject:     "/deliveries/" + event.AggregateID,
+		EventType:   event.EventType,
+		EventTime:   event.CreatedAt.UTC(),
+		DataVersion: "1.0",
+		Data:        json.RawMessage(event.Payload),
+	}})
+	if err != nil {
+		return fmt.Errorf("encode Event Grid event %s: %w", event.EventID, err)
+	}
 	publishContext, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return publisher.writer.WriteMessages(publishContext, kafka.Message{
-		Topic: topic,
-		Key:   []byte(event.AggregateID),
-		Value: event.Payload,
-		Time:  event.CreatedAt,
-	})
-}
-
-func newKafkaPublisher(value settings) (*kafka.Writer, error) {
-	mechanism, err := scram.Mechanism(scram.SHA512, value.kafkaUsername, value.kafkaPassword)
+	token, err := publisher.accessToken(publishContext)
 	if err != nil {
-		return nil, fmt.Errorf("create Kafka SCRAM mechanism: %w", err)
+		return fmt.Errorf("authenticate to Event Grid for event %s: %w", event.EventID, err)
 	}
-	tlsConfig, err := newKafkaTLSConfig(value.kafkaCAFile)
+	request, err := http.NewRequestWithContext(publishContext, http.MethodPost, publisher.endpoint, bytes.NewReader(batch))
 	if err != nil {
-		return nil, err
+		return fmt.Errorf("create Event Grid request for event %s: %w", event.EventID, err)
 	}
-	return &kafka.Writer{
-		Addr:         kafka.TCP(value.kafkaEndpoint),
-		Balancer:     &kafka.Hash{},
-		RequiredAcks: kafka.RequireAll,
-		Async:        false,
-		Transport: &kafka.Transport{
-			SASL:        mechanism,
-			TLS:         tlsConfig,
-			DialTimeout: 10 * time.Second,
-		},
-	}, nil
-}
-
-func newKafkaTLSConfig(caFile string) (*tls.Config, error) {
-	caPEM, err := os.ReadFile(caFile)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := publisher.client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("read Kafka CA certificate %q: %w", caFile, err)
+		return fmt.Errorf("send Event Grid event %s: %w", event.EventID, err)
 	}
-	roots, err := x509.SystemCertPool()
-	if err != nil {
-		return nil, fmt.Errorf("load system CA certificates: %w", err)
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("Event Grid rejected event %s with HTTP status %d", event.EventID, response.StatusCode)
 	}
-	if roots == nil {
-		roots = x509.NewCertPool()
-	}
-	if !roots.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("Kafka CA certificate file %q contains no valid PEM certificates", caFile)
-	}
-	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}, nil
+	return nil
 }
 
 func publishBatch(ctx context.Context, database *gorm.DB, sender publisher, batchSize int) (int, error) {
@@ -181,7 +193,7 @@ func publishBatch(ctx context.Context, database *gorm.DB, sender publisher, batc
 		}
 		for _, event := range events {
 			if err := sender.Publish(ctx, event); err != nil {
-				return fmt.Errorf("publish outbox event %s to %s: %w", event.EventID, topicForEventType(event.EventType), err)
+				return fmt.Errorf("publish outbox event %s to Event Grid: %w", event.EventID, err)
 			}
 			now := time.Now().UTC()
 			result := transaction.Model(&outboxEvent{}).
@@ -253,19 +265,23 @@ func run(ctx context.Context) error {
 	}
 	defer sqlDatabase.Close()
 
-	writer, err := newKafkaPublisher(value)
+	credential, err := azidentity.NewDefaultAzureCredential(nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("create Azure credential: %w", err)
 	}
-	defer func() {
-		if err := writer.Close(); err != nil {
-			log.Printf("close Kafka writer: %v", err)
-		}
-	}()
-	sender := kafkaPublisher{writer: writer}
+	sender := &eventGridPublisher{
+		endpoint:   value.eventGridEndpoint,
+		credential: credential,
+		client: &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
 
-	log.Printf("outbox service started endpoint=%s poll_interval=%s batch_size=%d",
-		value.kafkaEndpoint, value.pollInterval, value.batchSize)
+	log.Printf("outbox service started with Event Grid publishing poll_interval=%s batch_size=%d",
+		value.pollInterval, value.batchSize)
 	return runOutboxWorker(ctx,
 		func(ctx context.Context, batchSize int) (int, error) {
 			return publishBatch(ctx, database, sender, batchSize)

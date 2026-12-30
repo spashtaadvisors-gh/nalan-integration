@@ -2,20 +2,19 @@
 
 `outbox-service` runs as a background worker and continuously polls the
 PostgreSQL `outbox_events` table for rows with
-`published = false`. It publishes each event payload to its Kafka topic, using
-`aggregate_id` as the Kafka key. Delivery lifecycle events (including
-`DeliveryRequested`, assignment, and partner milestones) are published to
-`delivery-events`; other event types are published to a topic of the same
-name. A row is marked published and
-receives `published_at` only after Kafka acknowledges the message. The publish
+`published = false`. It publishes each event as a single Event Grid schema
+event to the configured Azure Event Grid Basic topic. The Event Grid event
+includes the outbox event ID, event type, aggregate subject, timestamp, and
+original payload. A row is marked published and receives `published_at` only
+after Event Grid accepts the event. The publish
 and database update use a row-locking transaction with `SKIP LOCKED` so
 multiple worker instances can share the queue.
 The worker immediately reads another batch when it publishes events, and waits
 for `OUTBOX_POLL_INTERVAL` when there are no events or when a batch fails.
-Transient database or Kafka failures are logged and retried until the worker
+Transient database or Event Grid failures are logged and retried until the worker
 receives SIGINT or SIGTERM.
 
-Delivery is at least once: if Kafka accepts an event but the database
+Delivery is at least once: if Event Grid accepts an event but the database
 transaction fails before it commits, that event may be published again.
 Consumers should deduplicate using `event_id` in the payload.
 
@@ -25,27 +24,25 @@ Required:
 
 ```text
 DATABASE_URL
-KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME
-KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD
+EVENT_GRID_TOPIC_ENDPOINT
 ```
 
 Optional:
 
 ```text
-KAFKA_ENDPOINT=kafka:9092
-KAFKA_SSL_CA_FILE=/path/to/kafka-broker_pubk.crt
 OUTBOX_POLL_INTERVAL=2s
 OUTBOX_BATCH_SIZE=50
 ```
 
-Kafka connections use SASL_SSL with SCRAM-SHA-512 and trust the configured CA
-in addition to the system roots. The startup script mounts the certificate
-specified by `KAFKA_SSL_CA_FILE` (default
-`certs/kafka-broker_pubk.crt`). The outbox principal
-is authorized to write to and describe topics under the `delivery.` prefix and the
-`delivery-events` topic. Run `scripts/setup-kafka.sh` to start Kafka, configure
-broker credentials and ACLs, and create the required event topics before
-starting the worker.
+`EVENT_GRID_TOPIC_ENDPOINT` is the topic endpoint URL including the Event Grid
+API version query parameter. The publisher uses HTTPS and requests an Entra
+access token using `DefaultAzureCredential`, then sends it as a bearer token.
+In Azure Container Apps, this uses the app's system-assigned managed identity.
+Assign that identity the **EventGrid Data Sender** role on the Event Grid topic.
+
+For local Docker runs, configure a service principal with
+`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET`; the startup
+script passes those variables to the container when all are provided.
 
 Build from the repository root:
 

@@ -2,13 +2,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/segmentio/kafka-go"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -18,13 +22,19 @@ type recordingPublisher struct {
 	err    error
 }
 
-type recordingKafkaWriter struct {
-	messages []kafka.Message
+type recordingTokenCredential struct {
+	calls  int
+	scopes []string
+	err    error
 }
 
-func (writer *recordingKafkaWriter) WriteMessages(_ context.Context, messages ...kafka.Message) error {
-	writer.messages = append(writer.messages, messages...)
-	return nil
+func (credential *recordingTokenCredential) GetToken(_ context.Context, options policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	credential.calls++
+	credential.scopes = options.Scopes
+	if credential.err != nil {
+		return azcore.AccessToken{}, credential.err
+	}
+	return azcore.AccessToken{Token: "entra-token", ExpiresOn: time.Now().Add(time.Hour)}, nil
 }
 
 func (publisher *recordingPublisher) Publish(_ context.Context, event outboxEvent) error {
@@ -32,73 +42,89 @@ func (publisher *recordingPublisher) Publish(_ context.Context, event outboxEven
 	return publisher.err
 }
 
-func TestKafkaPublisherRoutesDeliveryRequestedToDeliveryEvents(t *testing.T) {
-	writer := &recordingKafkaWriter{}
-	publisher := kafkaPublisher{writer: writer}
+func TestEventGridPublisherSendsEventGridSchema(t *testing.T) {
+	var received []eventGridEvent
+	requestCount := 0
+	credential := &recordingTokenCredential{}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requestCount++
+		if got := request.Header.Get("Authorization"); got != "Bearer entra-token" {
+			t.Errorf("Authorization = %q, want bearer token", got)
+		}
+		if got := request.Header.Get("aeg-sas-key"); got != "" {
+			t.Errorf("aeg-sas-key = %q, want no topic key", got)
+		}
+		if got := request.Header.Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json", got)
+		}
+		var batch []eventGridEvent
+		if err := json.NewDecoder(request.Body).Decode(&batch); err != nil {
+			t.Errorf("decode Event Grid batch: %v", err)
+		}
+		received = append(received, batch...)
+		writer.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	publisher := &eventGridPublisher{
+		endpoint: server.URL, credential: credential, client: server.Client(),
+	}
 	event := outboxEvent{
 		EventID:     "event",
 		AggregateID: "delivery",
 		EventType:   "DeliveryRequested",
 		Payload:     []byte(`{"eventType":"DeliveryRequested"}`),
+		CreatedAt:   time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC),
 	}
 
 	if err := publisher.Publish(context.Background(), event); err != nil {
 		t.Fatalf("Publish returned error: %v", err)
 	}
-	if len(writer.messages) != 1 {
-		t.Fatalf("published messages = %d, want 1", len(writer.messages))
-	}
-	message := writer.messages[0]
-	if message.Topic != "delivery-events" {
-		t.Errorf("message topic = %q, want %q", message.Topic, "delivery-events")
-	}
-	if string(message.Key) != event.AggregateID || string(message.Value) != string(event.Payload) {
-		t.Errorf("unexpected Kafka message: %+v", message)
-	}
-}
-
-func TestKafkaPublisherRoutesDeliveryLifecycleEventsToDeliveryEvents(t *testing.T) {
-	for _, eventType := range []string{
-		"DeliveryAssigned", "PartnerArrivedAtPickup", "ItemPickedUp",
-		"PartnerArrivedAtDropoff", "ItemDelivered", "DeliveryCancelled", "DeliveryFailed",
-	} {
-		t.Run(eventType, func(t *testing.T) {
-			writer := &recordingKafkaWriter{}
-			publisher := kafkaPublisher{writer: writer}
-			if err := publisher.Publish(context.Background(), outboxEvent{
-				EventID: "event", AggregateID: "delivery", EventType: eventType, Payload: []byte(`{}`),
-			}); err != nil {
-				t.Fatalf("Publish returned error: %v", err)
-			}
-			if got := writer.messages[0].Topic; got != "delivery-events" {
-				t.Fatalf("topic = %q, want delivery-events", got)
-			}
-		})
-	}
-}
-
-func TestKafkaPublisherLeavesOtherEventTypesAsTopics(t *testing.T) {
-	writer := &recordingKafkaWriter{}
-	publisher := kafkaPublisher{writer: writer}
-	event := outboxEvent{EventID: "event", EventType: "delivery.requested.v1", Payload: []byte(`{}`)}
-
 	if err := publisher.Publish(context.Background(), event); err != nil {
-		t.Fatalf("Publish returned error: %v", err)
+		t.Fatalf("second Publish returned error: %v", err)
 	}
-	if got := writer.messages[0].Topic; got != event.EventType {
-		t.Errorf("message topic = %q, want %q", got, event.EventType)
+	if requestCount != 2 || len(received) != 2 {
+		t.Fatalf("published requests/events = %d/%d, want 2/2", requestCount, len(received))
+	}
+	if credential.calls != 1 {
+		t.Fatalf("credential calls = %d, want cached token to be reused", credential.calls)
+	}
+	if len(credential.scopes) != 1 || credential.scopes[0] != eventGridScope {
+		t.Fatalf("credential scopes = %v, want %q", credential.scopes, eventGridScope)
+	}
+	got := received[0]
+	if got.ID != event.EventID || got.EventType != event.EventType ||
+		got.Subject != "/deliveries/"+event.AggregateID ||
+		string(got.Data) != string(event.Payload) ||
+		got.DataVersion != "1.0" || !got.EventTime.Equal(event.CreatedAt) {
+		t.Errorf("unexpected Event Grid event: %+v", got)
 	}
 }
 
-func TestKafkaPublisherRejectsInvalidTopicsAndPayloads(t *testing.T) {
-	publisher := kafkaPublisher{}
+func TestEventGridPublisherRejectsNonSuccessStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	publisher := &eventGridPublisher{
+		endpoint: server.URL, credential: &recordingTokenCredential{}, client: server.Client(),
+	}
+	if err := publisher.Publish(context.Background(), outboxEvent{
+		EventID: "event", EventType: "DeliveryRequested", Payload: []byte(`{}`),
+	}); err == nil {
+		t.Fatal("expected Event Grid error response to be returned")
+	}
+}
+
+func TestEventGridPublisherRejectsInvalidEventTypesAndPayloads(t *testing.T) {
+	publisher := eventGridPublisher{}
 	tests := []struct {
 		name  string
 		event outboxEvent
 	}{
-		{name: "empty topic", event: outboxEvent{EventID: "event", Payload: []byte(`{}`)}},
-		{name: "topic contains separator", event: outboxEvent{EventID: "event", EventType: "delivery.requested.v1;drop", Payload: []byte(`{}`)}},
+		{name: "empty event type", event: outboxEvent{EventID: "event", Payload: []byte(`{}`)}},
+		{name: "invalid event type", event: outboxEvent{EventID: "event", EventType: "bad type", Payload: []byte(`{}`)}},
 		{name: "empty payload", event: outboxEvent{EventID: "event", EventType: "delivery.requested.v1"}},
+		{name: "invalid JSON", event: outboxEvent{EventID: "event", EventType: "DeliveryRequested", Payload: []byte(`{`)}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -137,8 +163,7 @@ func TestNormalizeDatabaseURL(t *testing.T) {
 
 func TestLoadSettingsValidatesWorkerConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
-	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME", "outbox-service")
-	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD", "secret")
+	t.Setenv("EVENT_GRID_TOPIC_ENDPOINT", "https://example.eventgrid.azure.net/api/events?api-version=2018-01-01")
 	t.Setenv("OUTBOX_POLL_INTERVAL", "500ms")
 	t.Setenv("OUTBOX_BATCH_SIZE", "12")
 
@@ -153,12 +178,20 @@ func TestLoadSettingsValidatesWorkerConfiguration(t *testing.T) {
 
 func TestLoadSettingsRejectsInvalidBatchConfiguration(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
-	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME", "outbox-service")
-	t.Setenv("KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD", "secret")
+	t.Setenv("EVENT_GRID_TOPIC_ENDPOINT", "https://example.eventgrid.azure.net/api/events?api-version=2018-01-01")
 	t.Setenv("OUTBOX_BATCH_SIZE", "0")
 
 	if _, err := loadSettings(); err == nil {
 		t.Fatal("expected invalid batch size to be rejected")
+	}
+}
+
+func TestLoadSettingsRequiresHTTPSForEventGrid(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
+	t.Setenv("EVENT_GRID_TOPIC_ENDPOINT", "http://example.eventgrid.azure.net/api/events")
+
+	if _, err := loadSettings(); err == nil {
+		t.Fatal("expected non-HTTPS Event Grid endpoint to be rejected")
 	}
 }
 
@@ -211,7 +244,7 @@ func TestPublishBatchPublishesThenMarksEventPublished(t *testing.T) {
 	}
 }
 
-func TestPublishBatchLeavesEventsUnpublishedWhenKafkaFails(t *testing.T) {
+func TestPublishBatchLeavesEventsUnpublishedWhenEventGridFails(t *testing.T) {
 	database, mock, closeDatabase := newMockDatabase(t)
 	defer closeDatabase()
 
@@ -225,10 +258,10 @@ func TestPublishBatchLeavesEventsUnpublishedWhenKafkaFails(t *testing.T) {
 			"delivery.requested.v1", []byte(`{}`), time.Now()))
 	mock.ExpectRollback()
 
-	sender := &recordingPublisher{err: errors.New("broker unavailable")}
+	sender := &recordingPublisher{err: errors.New("Event Grid unavailable")}
 	count, err := publishBatch(context.Background(), database, sender, 10)
-	if err == nil || !strings.Contains(err.Error(), "broker unavailable") {
-		t.Fatalf("publishBatch error = %v, want broker failure", err)
+	if err == nil || !strings.Contains(err.Error(), "Event Grid unavailable") {
+		t.Fatalf("publishBatch error = %v, want Event Grid failure", err)
 	}
 	if count != 0 {
 		t.Fatalf("published count = %d, want 0", count)
@@ -250,7 +283,7 @@ func TestOutboxWorkerKeepsRetryingUntilContextCancellation(t *testing.T) {
 		}
 		switch attempts {
 		case 1:
-			return 0, errors.New("temporary Kafka failure")
+			return 0, errors.New("temporary Event Grid failure")
 		case 2:
 			return 3, nil
 		default:
