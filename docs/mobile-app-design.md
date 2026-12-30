@@ -7,7 +7,7 @@
 - Assign one of a small, static set of delivery partners from the pickup
   state, without location-based filtering.
 - Keep delivery writes and lifecycle events durable with PostgreSQL
-  transactions, an outbox, and Kafka.
+  transactions, an outbox, and Azure Event Grid Basic.
 - Keep the existing delivery milestone and notification event flows.
 - Provision delivery partner accounts directly in PostgreSQL; do not expose
   partner registration or profile-creation endpoints.
@@ -28,16 +28,14 @@ flowchart LR
         deliveries[(deliveries)]
         events[(outbox_events and delivery_event_audit)]
     end
-    subgraph kafka[Kafka]
-        deliveryEvents[(delivery-events)]
-    end
+    eventGrid[Azure Event Grid Basic]
     web --> bff
     bff -->|HTTPS with client certificate| delivery
     delivery -->|delivery + request outbox transaction| deliveries
     outbox --> events
     events --> outbox
-    outbox --> deliveryEvents
-    deliveryEvents --> matching
+    outbox --> eventGrid
+    eventGrid -->|HTTPS push| matching
     matching --> states
     matching --> partners
     matching -->|assign by pickup state| deliveries
@@ -57,12 +55,12 @@ credential or a reference to a customer account in this service.
 | --- | --- | --- |
 | Web app backend to Delivery Service | HTTPS with mTLS | Submit delivery requests |
 | Delivery Service to PostgreSQL | PostgreSQL transaction | Store delivery and `DeliveryRequested` outbox event atomically |
-| Outbox Service to Kafka | Kafka producer | Publish committed lifecycle events |
-| Kafka to Matching Service | Kafka consumer | Assign the mapped partner by pickup state |
+| Outbox Service to Event Grid | HTTPS publish | Publish committed lifecycle events |
+| Event Grid to Matching Service | HTTPS webhook | Assign the mapped partner by pickup state |
 | Matching Service to PostgreSQL | PostgreSQL transaction | Assign partner and write `DeliveryAssigned` event atomically |
 | Services to PostgreSQL | PostgreSQL transactions | Store lifecycle, partner, and audit records |
 
-Kafka remains the asynchronous event backbone. Synchronous delivery creation
+Event Grid is the asynchronous event backbone. Synchronous delivery creation
 returns after PostgreSQL commits; partner assignment follows asynchronously.
 
 ## Delivery request and state assignment
@@ -73,14 +71,14 @@ returns after PostgreSQL commits; partner assignment follows asynchronously.
 2. The Delivery Service validates the request, writes the delivery as
    `REQUESTED`, and writes `DeliveryRequested` to `outbox_events` in one
    transaction.
-3. The Outbox Service publishes the event to `delivery-events`.
-4. The Matching Service reads the normalized pickup state and finds the
+3. The Outbox Service publishes the event to an Azure Event Grid Basic topic.
+4. Event Grid pushes the event to the Matching Service webhook, which finds the
    configured partner in `delivery_state_partners`.
 5. In one transaction, Matching updates `partner_user_id`, status, and
    `assigned_at`, then writes `DeliveryAssigned` to the outbox and audit table.
 6. If no mapping exists, the request remains `REQUESTED`; Matching
-   retries it using `delivery-matching-retry-state`. Alert operations about
-   requests that remain unassigned.
+   retries it using the PostgreSQL `matching_event_retries` table. Alert
+   operations about requests that remain unassigned.
 
 The `delivery_state_partners` table supports exactly one partner per state;
 one partner can serve multiple states. State keys are uppercase, for example:
@@ -112,7 +110,9 @@ silently discarded.
 
 ### Outbox Service
 
-The Outbox Service publishes committed delivery events to Kafka.
+The Outbox Service publishes committed delivery events to Azure Event Grid
+Basic. The Matching Service exposes an Event Grid schema webhook at
+`POST /api/events`, including subscription validation handling.
 
 ## PostgreSQL data model
 
@@ -123,7 +123,8 @@ The authoritative schema is [postgres-ddl.sql](../sql/postgres-ddl.sql).
 | `delivery_partners` | Partner identity, contact information, single saved address, and delivery summary metrics |
 | `delivery_state_partners` | Unique pickup-state to partner mapping |
 | `deliveries` | Customer, assigned partner, addresses, coordinates, status, and timestamps |
-| `outbox_events` | Transactional events waiting for Kafka publication |
+| `outbox_events` | Transactional events waiting for Event Grid publication |
+| `matching_event_retries` | Original delivery event payloads and retry times for missing state mappings |
 | `delivery_event_audit` | Delivery lifecycle and assignment history |
 
 Create schema changes through SQL migrations. Existing databases must apply
@@ -141,9 +142,10 @@ Service is deployed.
   customer identity.
 - Never create partner accounts from public API requests.
 - Use PostgreSQL transactions for state changes and their outbox records.
-  Consumers must be idempotent because Kafka delivery is at least once.
-- Monitor outbox age, Kafka consumer lag, delivery assignment retries,
+  Event Grid delivery is at least once, so webhook processing must be
+  idempotent.
+- Monitor outbox age, Event Grid delivery failures, delivery assignment retries,
   and database connection saturation.
 - Keep partner/customer contact data and precise coordinates out of logs.
-- Use TLS for all service boundaries and scope database/Kafka credentials by
-  service.
+- Use TLS for all service boundaries, keep Event Grid access keys and webhook
+  tokens secret, and scope database credentials by service.

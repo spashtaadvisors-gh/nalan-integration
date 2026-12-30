@@ -14,7 +14,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/google/uuid"
-	"github.com/segmentio/kafka-go"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
@@ -38,8 +37,7 @@ func TestDeliveryRequestedEventReadsPickupState(t *testing.T) {
 
 func TestLoadSettings(t *testing.T) {
 	t.Setenv("DATABASE_URL", "postgres://localhost/routerunner")
-	t.Setenv("KAFKA_MATCHING_SERVICE_USERNAME", "matching-service")
-	t.Setenv("KAFKA_MATCHING_SERVICE_PASSWORD", "test-password")
+	t.Setenv("EVENT_GRID_WEBHOOK_TOKEN", "test-webhook-token")
 
 	if _, err := loadSettings(); err != nil {
 		t.Fatalf("loadSettings returned error: %v", err)
@@ -90,31 +88,106 @@ func TestDevelopmentNotifierLogsCodeWithoutSendingSMTP(t *testing.T) {
 	}
 }
 
-func TestApplyRetryStateRecordReconstructsAndDeletesPendingState(t *testing.T) {
+func TestEventGridWebhookValidatesSubscriptionAndRequiresToken(t *testing.T) {
+	service := matchingService{config: settings{eventGridWebhookToken: "secret-token"}}
+	body := `[{"id":"validation","eventType":"Microsoft.EventGrid.SubscriptionValidationEvent","data":{"validationCode":"abc123"}}]`
+
+	request := httptest.NewRequest(http.MethodPost, "/api/events?webhook-token=secret-token", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	service.handleEventGrid(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("validation status = %d, want %d", response.Code, http.StatusOK)
+	}
+	var responseBody map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &responseBody); err != nil {
+		t.Fatalf("decode validation response: %v", err)
+	}
+	if responseBody["validationResponse"] != "abc123" {
+		t.Fatalf("validation response = %q, want abc123", responseBody["validationResponse"])
+	}
+
+	request = httptest.NewRequest(http.MethodPost, "/api/events", strings.NewReader(body))
+	response = httptest.NewRecorder()
+	service.handleEventGrid(response, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("missing-token status = %d, want %d", response.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestEventGridWebhookAcceptsUnknownEventsAfterValidation(t *testing.T) {
+	service := matchingService{config: settings{eventGridWebhookToken: "secret-token"}}
+	request := httptest.NewRequest(http.MethodPost, "/api/events?webhook-token=secret-token",
+		strings.NewReader(`[{"id":"event-1","eventType":"OtherEvent","data":{}}]`))
+	response := httptest.NewRecorder()
+	newRouter(api{eventHandler: service.handleEventGrid}).ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
+	}
+}
+
+func TestEventGridWebhookPersistsRetryForUnmappedDelivery(t *testing.T) {
+	database, mock, closeDatabase := newMockDatabase(t)
+	defer closeDatabase()
 	deliveryID := uuid.New()
-	state := matchingRetryState{
-		DeliveryID: deliveryID.String(),
-		EventTopic: deliveryEventsTopic,
-		Partition:  2,
-		Offset:     19,
+	payload := `{"eventType":"DeliveryRequested","deliveryId":"` + deliveryID.String() +
+		`","pickup":{"address":{"state":"CA"}}}`
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT .* FROM "deliveries".*FOR UPDATE`).
+		WithArgs(deliveryID, 1).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"delivery_id", "freshmart_customer_id", "driver_id", "status",
+		}).AddRow(deliveryID, uuid.New(), nil, "REQUESTED"))
+	mock.ExpectQuery(`SELECT .* FROM "delivery_state_partners"`).
+		WithArgs("CA", 1).
+		WillReturnError(gorm.ErrRecordNotFound)
+	mock.ExpectCommit()
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO "matching_event_retries"`).
+		WithArgs(deliveryID, "event-1", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	service := matchingService{
+		db:     database,
+		config: settings{eventGridWebhookToken: "secret-token"},
+	}
+	body := `[{"id":"event-1","eventType":"DeliveryRequested","data":` + payload + `}]`
+	request := httptest.NewRequest(http.MethodPost,
+		"/api/events?webhook-token=secret-token", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	service.handleEventGrid(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d; body=%s", response.Code, http.StatusNoContent, response.Body)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("database expectations: %v", err)
+	}
+}
+
+func TestWriteRetryStatePersistsDeliveryPayload(t *testing.T) {
+	database, mock, closeDatabase := newMockDatabase(t)
+	defer closeDatabase()
+	deliveryID := uuid.New()
+	payload := []byte(`{"eventType":"DeliveryRequested","deliveryId":"` + deliveryID.String() + `"}`)
+	mock.ExpectBegin()
+	mock.ExpectExec(`INSERT INTO "matching_event_retries"`).
+		WithArgs(deliveryID, "event-1", payload, sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	err := (matchingService{db: database}).writeRetryState(context.Background(), matchingRetryState{
+		DeliveryID: deliveryID,
+		EventID:    "event-1",
+		Payload:    payload,
 		RetryAt:    time.Now().UTC().Add(matchingNoPartnerRetryDelay),
-	}
-	payload, err := json.Marshal(state)
+		CreatedAt:  time.Now().UTC(),
+	})
 	if err != nil {
-		t.Fatalf("marshal retry state: %v", err)
+		t.Fatalf("writeRetryState returned error: %v", err)
 	}
-	states := make(map[string]matchingRetryState)
-	if err := applyRetryStateRecord(kafka.Message{Key: []byte(deliveryID.String()), Value: payload}, states); err != nil {
-		t.Fatalf("apply retry state: %v", err)
-	}
-	if got, ok := states[deliveryID.String()]; !ok || got.Offset != state.Offset {
-		t.Fatalf("restored retry state = %+v, present = %t", got, ok)
-	}
-	if err := applyRetryStateRecord(kafka.Message{Key: []byte(deliveryID.String())}, states); err != nil {
-		t.Fatalf("apply retry-state tombstone: %v", err)
-	}
-	if len(states) != 0 {
-		t.Fatalf("pending retry states = %d, want 0", len(states))
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("database expectations: %v", err)
 	}
 }
 
@@ -157,12 +230,12 @@ func TestAssignDeliveryByPickupStateWritesAtomicAssignment(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	assigned, err := (matchingService{db: database}).assignDelivery(context.Background(), event)
+	outcome, err := (matchingService{db: database}).assignDelivery(context.Background(), event)
 	if err != nil {
 		t.Fatalf("assignDelivery returned error: %v", err)
 	}
-	if !assigned {
-		t.Fatal("assignDelivery returned false, want true")
+	if outcome != assignmentComplete {
+		t.Fatalf("assignDelivery outcome = %v, want complete", outcome)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("database expectations: %v", err)
@@ -190,12 +263,12 @@ func TestAssignDeliveryLeavesRequestPendingWhenStateHasNoMapping(t *testing.T) {
 		WillReturnError(gorm.ErrRecordNotFound)
 	mock.ExpectCommit()
 
-	assigned, err := (matchingService{db: database}).assignDelivery(context.Background(), event)
+	outcome, err := (matchingService{db: database}).assignDelivery(context.Background(), event)
 	if err != nil {
 		t.Fatalf("assignDelivery returned error: %v", err)
 	}
-	if assigned {
-		t.Fatal("assignDelivery returned true with no active state partner")
+	if outcome != assignmentPending {
+		t.Fatalf("assignDelivery outcome = %v, want pending", outcome)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("database expectations: %v", err)

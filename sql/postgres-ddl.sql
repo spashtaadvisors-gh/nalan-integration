@@ -129,6 +129,17 @@ CREATE INDEX IF NOT EXISTS idx_outbox_unpublished
 CREATE INDEX idx_outbox_aggregate
     ON outbox_events(aggregate_type, aggregate_id);
 
+CREATE TABLE IF NOT EXISTS matching_event_retries (
+    delivery_id UUID PRIMARY KEY REFERENCES deliveries(delivery_id) ON DELETE CASCADE,
+    event_id VARCHAR(256) NOT NULL,
+    payload JSONB NOT NULL,
+    retry_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS matching_event_retries_due_idx
+    ON matching_event_retries(retry_at);
+
 CREATE TABLE IF NOT EXISTS delivery_event_audit (
     event_id UUID PRIMARY KEY,
     delivery_id UUID NOT NULL REFERENCES deliveries(delivery_id),

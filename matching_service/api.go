@@ -9,13 +9,17 @@ import (
 )
 
 type api struct {
-	db *gorm.DB
+	db           *gorm.DB
+	eventHandler http.HandlerFunc
 }
 
 func newRouter(service api) *gin.Engine {
 	router := gin.New()
 	router.Use(gin.Recovery())
 	router.GET("/healthz", service.health)
+	if service.eventHandler != nil {
+		router.POST("/api/events", gin.WrapF(service.eventHandler))
+	}
 	return router
 }
 

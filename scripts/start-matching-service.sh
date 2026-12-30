@@ -7,12 +7,11 @@ network=routerunner-net
 database_host=${DATABASE_HOST:-host.docker.internal}
 server_certificate_path=${MATCHING_TLS_CERTIFICATE_PATH:-/home/settiy/routerunner/certs/matching-service.crt}
 server_private_key_path=${MATCHING_TLS_PRIVATE_KEY_PATH:-/home/settiy/routerunner/certs/matching-service.key}
-kafka_ca_file=${KAFKA_SSL_CA_FILE:-/home/settiy/routerunner/certs/kafka-broker_pubk.crt}
 
 : "${DATABASE_URL:?DATABASE_URL is required}"
-: "${KAFKA_MATCHING_SERVICE_PASSWORD:?KAFKA_MATCHING_SERVICE_PASSWORD is required}"
+: "${EVENT_GRID_WEBHOOK_TOKEN:?EVENT_GRID_WEBHOOK_TOKEN is required}"
 
-for secret_path in "$server_certificate_path" "$server_private_key_path" "$kafka_ca_file"; do
+for secret_path in "$server_certificate_path" "$server_private_key_path"; do
   if [[ ! -f "$secret_path" ]]; then
     printf 'ERROR: Required file not found: %s\n' "$secret_path" >&2
     exit 1
@@ -38,12 +37,8 @@ docker run --detach \
   --publish "${MATCHING_SERVICE_PORT:-8444}:8443" \
   --mount "type=bind,source=${server_certificate_path},target=/run/secrets/tls-cert,readonly" \
   --mount "type=bind,source=${server_private_key_path},target=/run/secrets/tls-key,readonly" \
-  --mount "type=bind,source=${kafka_ca_file},target=/run/secrets/kafka/kafka-broker_pubk.crt,readonly" \
   --env "DATABASE_URL=${database_url}" \
-  --env "KAFKA_ENDPOINT=${KAFKA_ENDPOINT:-kafka:9092}" \
-  --env "KAFKA_SSL_CA_FILE=/run/secrets/kafka/kafka-broker_pubk.crt" \
-  --env "KAFKA_MATCHING_SERVICE_USERNAME=${KAFKA_MATCHING_SERVICE_USERNAME:-matching-service}" \
-  --env "KAFKA_MATCHING_SERVICE_PASSWORD=${KAFKA_MATCHING_SERVICE_PASSWORD}" \
+  --env "EVENT_GRID_WEBHOOK_TOKEN=${EVENT_GRID_WEBHOOK_TOKEN}" \
   --env "APP_ENV=${APP_ENV:-development}" \
   --env "ADMIN_URL=${ADMIN_URL:-http://localhost:8446/admin}" \
   --env "SMTP_HOST=${SMTP_HOST:-}" \

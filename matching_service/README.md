@@ -1,7 +1,7 @@
 # Matching Service
 
-The matching service consumes `DeliveryRequested` events from
-`delivery-events` and assigns the partner mapped to the pickup state in
+The matching service receives Azure Event Grid Basic push notifications at
+`POST /api/events` and assigns the partner mapped to the pickup state in
 PostgreSQL. There is no location lookup, Redis GEO index, location freshness
 check, availability lookup, candidate radius, or offer acceptance step.
 
@@ -19,10 +19,10 @@ The SMTP settings are `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`,
 `SMTP_PASSWORD`, `SMTP_FROM`, and `ADMIN_URL`. Production requires `SMTP_HOST`.
 
 When a state has no configured partner, the request remains
-`REQUESTED`. The compacted `delivery-matching-retry-state` Kafka topic
-persists a retry time; the matching service retries the original
-`DeliveryRequested` event every three minutes. Operational monitoring should
-alert on requests that remain unassigned.
+`REQUESTED`. The `matching_event_retries` PostgreSQL table persists the
+original event and retry time; the matching service retries the state mapping
+every three minutes. Operational monitoring should alert on requests that
+remain unassigned.
 
 ## Database setup
 
@@ -31,6 +31,7 @@ Fresh databases include `delivery_state_partners` in
 
 ```sh
 psql "$PSQL_DATABASE_URL" -f sql/migrations/001_delivery_state_partners.sql
+psql "$PSQL_DATABASE_URL" -f sql/migrations/003_matching_event_retries.sql
 ```
 
 Provision partners directly in PostgreSQL, then map state codes:
@@ -47,7 +48,10 @@ case-insensitively.
 ## API
 
 `GET /healthz` checks PostgreSQL. There is no offer-acceptance API; state
-mapping performs assignment directly.
+mapping performs assignment directly. `POST /api/events` accepts Event Grid
+schema batches, processes lifecycle events, and answers Event Grid's
+subscription-validation handshake. Configure the subscription endpoint with
+the `webhook-token` query parameter matching the service secret.
 
 ## Configuration
 
@@ -55,25 +59,19 @@ Required:
 
 ```text
 DATABASE_URL
-KAFKA_MATCHING_SERVICE_USERNAME
-KAFKA_MATCHING_SERVICE_PASSWORD
+EVENT_GRID_WEBHOOK_TOKEN
 ```
 
 Optional:
 
 ```text
-KAFKA_ENDPOINT=kafka:9092
-KAFKA_SSL_CA_FILE=/path/to/kafka-broker_pubk.crt
 LISTEN_ADDR=:8443
 ```
 
-The Kafka consumer uses group `delivery-matching` for `delivery-events`.
-`delivery-matching-retry-state` must be a one-partition compacted topic;
-`scripts/setup-kafka.sh` provisions it. Kafka connections use SASL_SSL with
-SCRAM-SHA-512.
-
-The startup script mounts the matching service server certificate and key
-from `/run/secrets/tls-cert` and `/run/secrets/tls-key`.
+The matching service requires a publicly reachable HTTPS endpoint and a
+publicly trusted TLS certificate for Azure Event Grid delivery. Its startup
+script mounts the server certificate and key from `/run/secrets/tls-cert` and
+`/run/secrets/tls-key`.
 
 ## Build and run
 

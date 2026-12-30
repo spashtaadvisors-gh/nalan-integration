@@ -1,7 +1,8 @@
 # RouteRunner backend
 
 This repository contains the RouteRunner backend services and local Docker
-build/start scripts. Application services and Kafka run in Docker.
+build/start scripts. Application services run in Docker and exchange events
+through Azure Event Grid Basic.
 PostgreSQL must run directly on the Linux host; do not run PostgreSQL in a
 container.
 
@@ -22,19 +23,8 @@ out of source control:
 
 ```sh
 export DATABASE_URL='postgresql+asyncpg://appuser:<password>@postgres:5432/routerunnerdb'
-export KAFKA_KEYSTORE_PASSWORD='<password>'
-export KAFKA_KEY_PASSWORD='<same-password>'
-export KAFKA_BROKER_SASL_USERNAME='kafka_broker_user'
-export KAFKA_BROKER_SASL_PASSWORD='<password>'
-export KAFKA_ADMIN_SASL_USERNAME='kafka_admin_user'
-export KAFKA_ADMIN_SASL_PASSWORD='<password>'
-export KAFKA_UI_SASL_USERNAME='kafka_ui_user'
-export KAFKA_UI_SASL_PASSWORD='<password>'
-export KAFKA_OUTBOX_EVENTS_SERVICE_USERNAME='kafka_outbox_service_user'
-export KAFKA_OUTBOX_EVENTS_SERVICE_PASSWORD='<password>'
-export KAFKA_MATCHING_SERVICE_USERNAME='kafka_matching_service_user'
-export KAFKA_MATCHING_SERVICE_PASSWORD='<password>'
-export KAFKA_SSL_CA_FILE="$PWD/certs/kafka-broker_pubk.crt"
+export EVENT_GRID_TOPIC_ENDPOINT='https://<topic>.<region>-1.eventgrid.azure.net/api/events?api-version=2018-01-01'
+export EVENT_GRID_WEBHOOK_TOKEN='<random-webhook-token>'
 export APP_ENV='development'
 ```
 
@@ -53,20 +43,15 @@ export APP_ENV='development'
    ```sh
    psql "$PSQL_DATABASE_URL" -f sql/migrations/001_delivery_state_partners.sql
    psql "$PSQL_DATABASE_URL" -f sql/migrations/002_admin_email_auth.sql
+   psql "$PSQL_DATABASE_URL" -f sql/migrations/003_matching_event_retries.sql
    ```
 
-2. Create local service certificates and a development client CA, then create
-   the Kafka keystore:
+2. Create local service certificates and a development client CA:
 
    ```sh
    CERT_DIR="$PWD/certs"
    ./scripts/generate-tls-certs.sh --out-dir "$CERT_DIR"
-   ./scripts/create-kafka-broker-credentials.sh --outdir "$CERT_DIR"
    ```
-
-   The broker credential script reuses the configured `KAFKA_KEYSTORE_PASSWORD`.
-   If it is unset, the script prompts for a password; set that same value in
-   `scripts/setenv.sh` before starting Kafka.
 
    The generated `web-backend-client.crt` and `.key` are a development client
    identity for the web app's backend. Keep the private key secret. The
@@ -78,7 +63,6 @@ export APP_ENV='development'
    Point launchers to the generated files:
 
    ```sh
-   export KAFKA_SSL_CA_FILE="$CERT_DIR/kafka-broker_pubk.crt"
    export DELIVERY_TLS_CERTIFICATE_PATH="$CERT_DIR/delivery-service.crt"
    export DELIVERY_TLS_PRIVATE_KEY_PATH="$CERT_DIR/delivery-service.key"
    export DELIVERY_CLIENT_CA_PATH="$CERT_DIR/delivery-client-ca.crt"
@@ -90,25 +74,49 @@ export APP_ENV='development'
    export ADMIN_URL='http://localhost:8446/admin'
    ```
 
-3. Create the Docker network, build images, and configure Kafka:
+3. Create the Docker network and build images:
 
    ```sh
    docker network create routerunner-net
    ./scripts/build-containers.sh
-   python3 -m venv .venv
-   .venv/bin/pip install -r scripts/requirements.txt
-   ./scripts/setup-kafka.sh
    ```
 
-4. Start and stop the services:
+4. Create an Azure Event Grid Basic topic and set its endpoint in
+   `EVENT_GRID_TOPIC_ENDPOINT`. For the outbox Container App, enable its
+   system-assigned managed identity and assign it the **EventGrid Data Sender**
+   role on the topic. No topic access key is required.
+
+   Start the Matching Service so Event Grid can validate its endpoint:
 
    ```sh
-   ./scripts/manage-services.sh start
+   ./scripts/start-matching-service.sh
+   ```
+
+   Create an event subscription for the topic with the endpoint
+   `https://<public-matching-host>:8444/api/events?webhook-token=<EVENT_GRID_WEBHOOK_TOKEN>`.
+   Subscribe to `DeliveryRequested`, `DeliveryAssigned`, `DeliveryCancelled`,
+   and `DeliveryFailed` so matching can schedule and clear assignment retries.
+   Event Grid must be able to reach that endpoint over HTTPS with a publicly
+   trusted certificate; subscription validation is handled by the Matching
+   Service. Restrict access to the webhook with the random token and network
+   controls.
+
+Drain or reconcile unprocessed Kafka events and existing Kafka-backed retry
+state before decommissioning the old broker; this application migration does
+not transfer Kafka backlog.
+
+5. After the subscription is validated, start the remaining services and use
+   the service manager to stop all services:
+
+   ```sh
+   ./scripts/start-delivery-service.sh
+   ./scripts/start-outbox-service.sh
+   ./scripts/start-admin-auth-service.sh
    ./scripts/manage-services.sh stop
    ```
 
 The Delivery Service is published on port `8443`, Matching Service on `8444`,
-Admin on `8446`, and Kafka UI on `8080`. The matching service
+and Admin on `8446`. The matching service
 assigns delivery partners from PostgreSQL state mappings and does not use Redis
 for partner locations.
 
@@ -127,7 +135,7 @@ VALUES ('CA', '<partner-user-uuid>');
 ```
 
 State codes must be uppercase and unique. A delivery for an unmapped state
-remains `REQUESTED`; the Matching Service retries the mapping periodically.
+remains `REQUESTED`; the Matching Service persists retries in PostgreSQL.
 Configure an operational alert for requests that remain unassigned.
 
 ## Create a delivery request
